@@ -4,6 +4,11 @@ const path = require("node:path");
 const { hash } = require("../protocol/files");
 const BASE = "https://api.nexusmods.com/v3";
 
+function requestFailure(message, code, response, storageCode) {
+  return Object.assign(new Error(message), { code, httpStatus: response?.status || null, storageCode: storageCode || null,
+    outcome: response && response.status < 500 ? "http-rejection" : "unknown" });
+}
+
 async function api(method, route, body, options = {}) {
   if (!route.startsWith("/") || route.startsWith("//")) throw new Error("Invalid API route");
   const headers = { Accept: "application/json", "Content-Type": "application/json" };
@@ -15,11 +20,22 @@ async function api(method, route, body, options = {}) {
   let response;
   try {
     response = await fetch(BASE + route, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(60000) });
-  } catch { throw new Error(`Nexus ${method} request did not return a response; inspect the journal before retrying a write`); }
-  if (!response.ok) throw new Error(`Nexus ${method} failed (HTTP ${response.status}); inspect the journal before retrying`);
+  } catch { throw requestFailure(`Nexus ${method} request did not return a response; inspect the journal before retrying a write`, "NEXUS_TRANSPORT"); }
+  if (!response.ok) throw requestFailure(`Nexus ${method} failed (HTTP ${response.status}); inspect the journal before retrying`, "NEXUS_HTTP", response);
   if (response.status === 204) return {};
-  const document = await response.json();
-  if (!document || document.data === undefined) throw new Error("Unexpected Nexus response shape");
+  let document;
+  try { document = await response.json(); }
+  catch { throw requestFailure("Nexus returned invalid JSON; reconcile a write before retrying", "NEXUS_RESPONSE"); }
+  // This documented endpoint returns its payload directly, unlike the data envelope elsewhere.
+  if (method === "POST" && /^\/mod-file-versions\/[1-9][0-9]*\/download-repacked$/.test(route)) {
+    let url;
+    try { url = new URL(document?.download_url); } catch {}
+    if (url?.protocol !== "https:" || url.username || url.password || !Number.isFinite(Date.parse(document?.expires_at))) {
+      throw requestFailure("Unexpected repacked-download response; signed URL omitted", "NEXUS_RESPONSE");
+    }
+    return document;
+  }
+  if (!document || document.data === undefined) throw requestFailure("Unexpected Nexus response shape; reconcile a write before retrying", "NEXUS_RESPONSE");
   return document.data;
 }
 
@@ -27,8 +43,28 @@ async function storage(method, url, body, headers) {
   if (new URL(url).protocol !== "https:") throw new Error("Upload storage must use HTTPS");
   let response;
   try { response = await fetch(url, { method, body, headers, redirect: "error", signal: AbortSignal.timeout(180000) }); }
-  catch { throw new Error("Upload storage request failed; signed URL omitted"); }
-  if (!response.ok) throw new Error(`Upload storage failed (HTTP ${response.status}); signed URL omitted`);
+  catch { throw requestFailure("Upload storage request failed; signed URL omitted; reconcile before retrying", "NEXUS_STORAGE_TRANSPORT"); }
+  if (!response.ok) {
+    // Never retain raw XML: it can echo signed URLs, headers or credentials.
+    let storageCode;
+    const allowed = ["AccessDenied", "SignatureDoesNotMatch", "BadDigest", "InvalidDigest", "ExpiredToken", "RequestTimeTooSkewed", "RequestExpired"];
+    try {
+      const reader = response.body?.getReader();
+      if (reader) {
+        let text = "";
+        try {
+          while (text.length < 8192) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            text += Buffer.from(chunk.value).toString("utf8").slice(0, 8192 - text.length);
+          }
+        } finally { await reader.cancel(); }
+        const match = text.match(/<Code>([A-Za-z]+)<\/Code>/)?.[1];
+        if (allowed.includes(match)) storageCode = match;
+      }
+    } catch {}
+    throw requestFailure(`Upload storage failed (HTTP ${response.status}${storageCode ? "; " + storageCode : ""}); signed URL omitted; inspect the upload before retrying`, "NEXUS_STORAGE_HTTP", response, storageCode);
+  }
   return { etag: response.headers.get("etag"), text: await response.text() };
 }
 
@@ -40,7 +76,10 @@ async function upload(archive, progress, invoke = api, send = storage) {
     result = await invoke("POST", "/uploads", { filename: path.basename(archive), size_bytes: size, md5 });
     if (!/^[a-zA-Z0-9-]+$/.test(result.id || "")) throw new Error("Unexpected upload ID");
     await progress({ phase: "upload-created", uploadId: result.id });
-    await send("PUT", result.presigned_url, await fs.readFile(archive), { "Content-Type": "application/octet-stream", "Content-MD5": Buffer.from(md5, "hex").toString("base64") });
+    // Nexus signs the filename as well as the digest; both headers must match.
+    await send("PUT", result.presigned_url, await fs.readFile(archive), { "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${path.basename(archive)}"`,
+      "Content-MD5": Buffer.from(md5, "hex").toString("base64") });
   } else {
     result = await invoke("POST", "/uploads/multipart", { filename: path.basename(archive), size_bytes: size });
     if (!/^[a-zA-Z0-9-]+$/.test(result.id || "")) throw new Error("Unexpected upload ID");

@@ -5,6 +5,7 @@ const { readJson, atomicJson, hash, fingerprint, differences, lock, inside } = r
 const { inspectZip } = require("../protocol/archive");
 const { VERSION } = require("../protocol/config");
 const { api, upload } = require("./api");
+const { buildInputs } = require("../../tools/build-inputs");
 
 function numeric(value, label) {
   if (!/^[1-9][0-9]*$/.test(String(value || ""))) throw new Error(`Configure a real ${label} in mod.json`);
@@ -28,6 +29,10 @@ async function local(repo) {
   return { repo, manifest, pkg, text, sourceHashes };
 }
 async function unchanged(plan) {
+  if (plan.manifest.packageKind === "vortex-extension"
+      && JSON.stringify(await buildInputs(plan.repo)) !== JSON.stringify(plan.buildInputs)) {
+    throw new Error("Build input list changed; rebuild and prepare a fresh release plan");
+  }
   for (const [file, expected] of Object.entries(plan.sourceHashes)) if (await hash(file) !== expected) throw new Error("Release source changed; prepare a fresh plan");
   if (await hash(plan.archive) !== plan.sha256) throw new Error("Release archive changed");
   const current = await local(plan.repo);
@@ -59,6 +64,10 @@ async function prepare(repo, archive, invoke = api, options = {}) {
     const build = await readJson(path.join(path.dirname(archive), "build-receipt.json"));
     if (build.archive !== archive || build.version !== state.pkg.version || build.sha256 !== await hash(archive) || differences(build.files, files).length) throw new Error("Extension archive does not match its build receipt");
     if (!build.sourceHashes) throw new Error("Build receipt lacks source provenance; rebuild the extension");
+    state.buildInputs = await buildInputs(state.repo);
+    if (JSON.stringify(state.buildInputs) !== JSON.stringify(Object.keys(build.sourceHashes).sort())) {
+      throw new Error("Build input list changed; rebuild before release preparation");
+    }
     for (const [file, expected] of Object.entries(build.sourceHashes)) {
       const source = inside(state.repo, file);
       if (await hash(source) !== expected) throw new Error(`Build is stale: ${file}; rebuild before release preparation`);
@@ -98,7 +107,18 @@ async function publish(plan, invoke = api, uploader = upload) {
     const progress = async values => { journal = { ...journal, ...values }; await atomicJson(journalPath, journal); };
     if (!journal.uploadId) {
       await progress({ phase: "starting-upload" });
-      const uploadId = await uploader(plan.archive, progress, invoke);
+      let uploadId;
+      try { uploadId = await uploader(plan.archive, progress, invoke); }
+      catch (error) {
+        // Retain the resumability phase and remote ID, without upstream messages or URLs.
+        const codes = ["NEXUS_TRANSPORT", "NEXUS_HTTP", "NEXUS_RESPONSE", "NEXUS_STORAGE_TRANSPORT", "NEXUS_STORAGE_HTTP"];
+        await progress({ failure: { at: new Date().toISOString(), phase: journal.phase,
+          code: codes.includes(error.code) ? error.code : "UPLOAD_FAILED",
+          httpStatus: Number.isInteger(error.httpStatus) ? error.httpStatus : null,
+          outcome: error.outcome === "http-rejection" ? "http-rejection" : "unknown",
+          nextStep: "Inspect the recorded upload ID and live file versions before recovering; do not delete this journal" } });
+        throw error;
+      }
       await progress({ phase: "uploaded", uploadId });
     }
     if (!journal.versionId) {

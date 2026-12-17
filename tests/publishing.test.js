@@ -7,6 +7,7 @@ const { atomicJson, readJson } = require("../src/protocol/files");
 const { createZip } = require("../src/protocol/archive");
 const { prepare, publish, local } = require("../src/publishing/release");
 const { upload } = require("../src/publishing/api");
+const { buildInputs } = require("../tools/build-inputs");
 
 async function fixture(t) {
   const parent = path.resolve(".codex-temp/tests");
@@ -89,7 +90,7 @@ test("local checks and source drift prevent accidental release", async t => {
   assert.equal(f.calls.filter(x => x.method === "POST").length, 0);
 });
 
-test("single-part upload binds content MD5 and never passes API credentials to storage", async t => {
+test("single-part upload sends the signed filename and MD5 without API credentials to storage", async t => {
   const f = await fixture(t);
   const records = [];
   const invoke = async (method, route, body) => {
@@ -99,7 +100,10 @@ test("single-part upload binds content MD5 and never passes API credentials to s
   };
   const send = async (method, url, body, headers) => {
     assert.equal(method, "PUT");
-    assert.ok(headers["Content-MD5"]);
+    assert.equal(headers["Content-Disposition"], `attachment; filename="${records[0].body.filename}"`);
+    assert.equal(headers["Content-MD5"], Buffer.from(records[0].body.md5, "hex").toString("base64"));
+    assert.equal(records[0].body.filename, path.basename(f.archive));
+    assert.deepEqual(body, await fs.readFile(f.archive));
     assert.equal(headers.apikey, undefined);
     return { text: "" };
   };
@@ -107,17 +111,71 @@ test("single-part upload binds content MD5 and never passes API credentials to s
   assert.match(records[0].body.md5, /^[a-f0-9]{32}$/);
 });
 
-test("extension preparation rejects a build made from older source", async t => {
+test("storage rejection preserves the upload ID and blocks automatic replay", async t => {
   const f = await fixture(t);
-  const { hash, inventory } = require("../src/protocol/files");
+  const plan = await prepare(f.repo, f.archive, f.invoke);
+  let uploads = 0;
+  const uploader = async (archive, progress) => {
+    uploads++;
+    await progress({ phase: "upload-created", uploadId: "failed-upload" });
+    throw Object.assign(new Error("secret URL must not enter journal"), { code: "NEXUS_STORAGE_HTTP", httpStatus: 403, outcome: "http-rejection" });
+  };
+  await assert.rejects(publish(plan, f.invoke, uploader), /secret URL/);
+  await assert.rejects(publish(plan, f.invoke, uploader), /Interrupted upload/);
+  assert.equal(uploads, 1);
+  assert.equal(f.calls.filter(x => x.method === "POST").length, 0);
+  const root = path.join(f.repo, ".codex-temp/nexus-releases");
+  const journal = await readJson(path.join(root, (await fs.readdir(root)).find(x => x.endsWith(".json"))));
+  assert.equal(journal.phase, "upload-created");
+  assert.equal(journal.uploadId, "failed-upload");
+  assert.equal(journal.failure.httpStatus, 403);
+  assert.equal(journal.failure.outcome, "http-rejection");
+  assert.doesNotMatch(JSON.stringify(journal), /secret URL/);
+});
+
+test("extension preparation and publication reject changed or added build inputs before remote writes", async t => {
+  const f = await fixture(t);
+  const { hash } = require("../src/protocol/files");
   const manifest = await readJson(path.join(f.repo, "mod.json"));
   await atomicJson(path.join(f.repo, "mod.json"), { ...manifest, packageKind: "vortex-extension" });
   await atomicJson(path.join(f.repo, "payload/info.json"), { name: "Example", version: "0.1.0" });
   const archive = path.join(f.repo, "Extension.zip");
   const files = await createZip(path.join(f.repo, "payload"), archive);
-  await fs.writeFile(path.join(f.repo, "source.js"), "old source");
-  await atomicJson(path.join(f.repo, "build-receipt.json"), { archive, version: "0.1.0", files, sha256: await hash(archive), sourceHashes: { "source.js": await hash(path.join(f.repo, "source.js")) } });
+  for (const directory of ["src", "examples", "schemas"]) await fs.mkdir(path.join(f.repo, directory));
+  await fs.writeFile(path.join(f.repo, "src/source.js"), "old source");
+  const sourceHashes = {};
+  for (const file of await buildInputs(f.repo)) {
+    const source = path.join(f.repo, file);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    if (!["package.json", "src/source.js"].includes(file)) await fs.writeFile(source, "fixture source");
+    sourceHashes[file] = await hash(source);
+  }
+  await atomicJson(path.join(f.repo, "build-receipt.json"), { archive, version: "0.1.0", files, sha256: await hash(archive), sourceHashes });
   assert.equal((await prepare(f.repo, archive, f.invoke, { offline: true })).status, "local-validated");
-  await fs.writeFile(path.join(f.repo, "source.js"), "new source");
+  await fs.writeFile(path.join(f.repo, "src/source.js"), "new source");
   await assert.rejects(prepare(f.repo, archive, f.invoke, { offline: true }), /Build is stale/);
+  await fs.writeFile(path.join(f.repo, "src/source.js"), "old source");
+  const plan = await prepare(f.repo, archive, f.invoke);
+  let uploads = 0;
+  const uploader = async () => { uploads++; return "upload-id"; };
+  for (const file of ["examples/new.json", "LICENSE"]) {
+    await fs.writeFile(path.join(f.repo, file), "new packaged input");
+    await assert.rejects(prepare(f.repo, archive, f.invoke, { offline: true }), /Build input list changed/);
+    await assert.rejects(publish(plan, f.invoke, uploader), /Build input list changed/);
+    await fs.unlink(path.join(f.repo, file));
+  }
+  await fs.rename(path.join(f.repo, "src/source.js"), path.join(f.repo, "src/renamed.js"));
+  await assert.rejects(prepare(f.repo, archive, f.invoke, { offline: true }), /Build input list changed/);
+  await assert.rejects(publish(plan, f.invoke, uploader), /Build input list changed/);
+  await fs.rename(path.join(f.repo, "src/renamed.js"), path.join(f.repo, "src/source.js"));
+  assert.equal(uploads, 0);
+  assert.equal(f.calls.filter(x => x.method === "POST").length, 0);
+  // Recheck after upload too, before creating the remote version.
+  await assert.rejects(publish(plan, f.invoke, async () => {
+    uploads++;
+    await fs.writeFile(path.join(f.repo, "examples/late.json"), "added during upload");
+    return "upload-id";
+  }), /Build input list changed/);
+  assert.equal(uploads, 1);
+  assert.equal(f.calls.filter(x => x.method === "POST").length, 0);
 });

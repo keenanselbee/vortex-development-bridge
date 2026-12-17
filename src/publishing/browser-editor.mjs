@@ -71,6 +71,8 @@ function summarizeButtons(buttons) {
 }
 
 async function recordProgress(request, page, phase, details = {}) {
+  request.lastPhase = phase;
+  if (details.backupPath) request.lastBackupPath = details.backupPath;
   if (!request || !request.repoRoot || !request.packageName) {
     return;
   }
@@ -369,7 +371,7 @@ async function waitForLogin(page, timeoutMs) {
 
 async function requireLoggedIn(page) {
   if (isNexusAuthUrl(page) || await isLoggedOut(page)) {
-    throw new Error("Nexus is logged out in the isolated browser profile. Run -LoginOnly and log in there first.");
+    throw Object.assign(new Error("Nexus is logged out in the isolated browser profile. Run -LoginOnly and log in there first."), { code: "NEXUS_LOGIN_REQUIRED" });
   }
 }
 
@@ -377,8 +379,9 @@ async function openEditor(page, modUrl, timeoutMs) {
   // The target was validated by runRequest. Go straight to its known editor;
   // the public page's Manage menu may not have hydrated yet after navigation.
   await page.goto(buildEditUrl(modUrl), { waitUntil: "domcontentloaded", timeout: timeoutMs });
-  await requireLoggedIn(page);
-  await waitForGeneralEditor(page, timeoutMs);
+  // The header can briefly show Log in while the authenticated page hydrates.
+  try { await waitForGeneralEditor(page, timeoutMs); }
+  catch (error) { await requireLoggedIn(page); throw error; }
 }
 
 async function ensureSourceMode(page, timeoutMs) {
@@ -644,6 +647,8 @@ export async function runRequest(request) {
         throw new Error("Timed out waiting for Nexus login in the isolated browser profile.");
       }
 
+      // A home-page greeting alone is not proof that this session can edit the target.
+      await openEditor(page, request.nexusUrl, timeoutMs);
       await recordProgress(request, page, "logged-in");
       await emitResult(request, {
         status: "logged-in",
@@ -730,6 +735,7 @@ export async function runRequest(request) {
     page = await leaveFullDescriptionSourceMode(page, timeoutMs);
     await recordProgress(request, page, "saving");
     await assertSourceHashes(request);
+    request.saveAttempted = true;
     await clickSave(page, timeoutMs);
     await recordProgress(request, page, "verifying-save");
     const verified = await verifySaved(page, request.nexusUrl, desired.shortDescription, desired.fullDescription, timeoutMs);
@@ -751,9 +757,15 @@ export async function runRequest(request) {
       observedFullDescription: verified.fullDescription
     });
   } catch (error) {
-    await recordProgress(request, page, "failed", {
-      error: error && error.message ? error.message : String(error)
-    }).catch(() => {});
+    const failure = {
+      status: "failed", action: request.action, nexusUrl: request.nexusUrl,
+      failedPhase: request.lastPhase, backupPath: request.lastBackupPath || null,
+      code: error.code === "NEXUS_LOGIN_REQUIRED" ? error.code : "NEXUS_DESCRIPTION_FAILED",
+      outcome: request.saveAttempted ? "unknown-save-outcome" : "save-not-attempted",
+      nextStep: request.saveAttempted ? "Run a fresh description review before any further save" : "Resolve the failure and rerun the description review"
+    };
+    await recordProgress(request, page, "failed", failure).catch(() => {});
+    await emitResult(request, failure).catch(() => {});
     throw error;
   } finally {
     if (browser.isConnected()) {
@@ -771,7 +783,7 @@ export async function assertSourceHashes(request) {
   }
 }
 
-export { normalizeText, buildEditUrl, readDescriptions, fillDescriptions, clickSave, verifySaved, getDesiredFromBackup };
+export { normalizeText, buildEditUrl, readDescriptions, fillDescriptions, clickSave, verifySaved, getDesiredFromBackup, openEditor };
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = parseArgs(process.argv.slice(2));
   readJson(args.request).then(runRequest).catch(error => {

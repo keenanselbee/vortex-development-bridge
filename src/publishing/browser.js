@@ -7,6 +7,17 @@ const { pathToFileURL } = require("node:url");
 const { local } = require("./release");
 const { lock, atomicJson } = require("../protocol/files");
 
+async function resolveChrome(explicit, env = process.env, stat = fs.stat) {
+  const roots = [env.PROGRAMFILES || "C:\\Program Files", env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", env.LOCALAPPDATA];
+  const candidates = explicit ? [path.resolve(explicit)] : roots.filter(Boolean).map(root => path.join(root, "Google/Chrome/Application/chrome.exe"));
+  for (const candidate of [...new Set(candidates)]) {
+    try { if ((await stat(candidate)).isFile()) return candidate; } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
+    }
+  }
+  throw new Error(explicit ? "The explicit Chrome executable was not found; correct -Chrome" : "Chrome was not found in system or user installations; pass -Chrome with its executable path");
+}
+
 async function describe(repo, action = "review", options = {}) {
   const state = await local(repo);
   const n = state.manifest.nexus;
@@ -17,8 +28,7 @@ async function describe(repo, action = "review", options = {}) {
   const scratch = path.join(state.repo, ".codex-temp", "nexus-browser");
   const port = Number(options.port || 9347);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid Chrome debugging port");
-  const chrome = options.chrome || path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Google/Chrome/Application/chrome.exe");
-  await fs.access(chrome);
+  const chrome = await resolveChrome(options.chrome);
   return lock(scratch, async () => {
     await new Promise((resolve, reject) => {
       const server = net.createServer();
@@ -34,6 +44,7 @@ async function describe(repo, action = "review", options = {}) {
       restoreBackupPath: options.backup,
     };
     await atomicJson(path.join(scratch, "request.json"), request);
+    await atomicJson(request.resultPath, { status: "running", action, nexusUrl: n.url, startedAt: new Date().toISOString() });
     const child = spawn(chrome, [`--user-data-dir=${profileRoot}`, `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore", windowsHide: true });
     let launchError;
     child.on("error", error => { launchError = error; });
@@ -58,4 +69,4 @@ async function describe(repo, action = "review", options = {}) {
     }
   });
 }
-module.exports = { describe };
+module.exports = { describe, resolveChrome };

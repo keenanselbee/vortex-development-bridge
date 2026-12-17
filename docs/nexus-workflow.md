@@ -51,15 +51,19 @@ An immutable version ID and a game-scoped downloadable file ID belong to the
 release receipt; neither replaces the stable group ID. Leave unknown identity
 fields unset until verified. Keep the API key only in `NEXUS_API_KEY`.
 
-The configured page is [Vortex Development Bridge](https://www.nexusmods.com/games/site/mods/2303).
+The configured page is [Vortex Development Bridge](https://www.nexusmods.com/site/mods/2303).
 On 2026-09-12 the API verified site page ID `2303`, global mod ID
 `9856949946623`, and main file group `7955385`. Its existing main version was
 `0.0.1`, immutable version ID `9856949954002`, game-scoped file ID `9682`.
 The author's screenshot showed the page as unpublished. These identity checks
 do not verify the uploaded archive, publication status or Vortex catalog visibility.
 Use the existing group for updates; do not use `-CreateFile` for this page.
-The local reviewed changelog now targets `0.1.3` from baseline `0.0.1`; release
-preparation must recheck that live baseline before any upload.
+The 2026-10-21 API observation showed a published page with main version `1.0.0`.
+The local changelog targets the version in `package.json` from that baseline;
+release preparation must recheck the live baseline before any upload.
+Extension release preparation and the checks before upload/version creation also
+compare the complete current build-input list against the reviewed candidate.
+Added or removed inputs require a new build and release plan.
 
 First upload and later updates
 ------------------------------
@@ -130,9 +134,40 @@ without another upload. An uncertain version/changelog POST is never blindly
 repeated. Preserve the journal and reconcile the remote result first.
 
 The publisher sends uploads using Nexus v3's signed storage URLs. Small uploads
-include both hexadecimal MD5 in the API request and Content-MD5 on storage PUT;
+include hexadecimal MD5 in the API request, base64 Content-MD5 on storage PUT,
+and Content-Disposition with the exact requested filename for the signed request;
 larger archives use bounded multipart uploads. Page descriptions remain a separate
 browser operation because the inspected API has no general mod-description writer.
+
+Failure diagnosis and recovery
+------------------------------
+
+The description helper discovers Chrome in system, x86 and per-user installations.
+An explicit `-Chrome` path takes precedence and must exist. It uses only its isolated
+profile. The editor must finish loading before a login error is reported; a transient
+Log in header is not proof that authentication failed. `-LoginOnly` also verifies
+access to the target editor before reporting success.
+
+Each browser run replaces the prior result with a running record. Editor failures
+record the last phase, backup path and whether a save was attempted. After an
+uncertain save, run a fresh review and compare the stored text before saving again.
+The save workflow rereads the target and skips a write when it already matches.
+Successful saves are reported only after reopening and comparing both descriptions.
+
+Upload failures preserve the last journal phase and upload ID, with a safe error
+code, HTTP status and recovery instruction. Storage diagnostics expose only known
+error codes; raw storage XML, signed URLs and upstream exception text are omitted.
+Transport failures and server errors retain an unknown outcome. No automatic
+retries were added. Even an HTTP rejection requires reconciliation before recovery:
+inspect the recorded upload and live version list, retain the failed journal as
+evidence, and prepare a fresh upload only after ruling out a created release.
+Never repeat an uncertain file-version or changelog POST.
+
+The repacked-download endpoint has an explicitly validated unwrapped response;
+other API calls still require their normal data envelope. Repacked ZIP compression
+may differ from the uploaded ZIP. Compare member contents, not container hashes.
+Zstandard repack verification currently uses the recorded repository-only helper
+and a capable Node runtime; it is not a new decoder in the shipped extension.
 
 Extension packaging and discovery
 ---------------------------------
@@ -160,7 +195,8 @@ Configure the package's nexus.gameDomain, gameScopedModId and groupId before sta
 Run vdb promote with the completed release journal and the retained build ID. The
 extension compares the queued archive to the stage, asks Vortex to resolve its exact
 published MD5/size/page/file identity, imports the archive and attaches its download
-record. No API key is needed in the extension. Version labels alone are insufficient.
+record. The extension uses Vortex's Nexus connection; it does not store its own API
+key. Version labels alone are insufficient.
 Version 1 expects archive paths to equal prepared staging paths; installer transforms
 require a future explicit mapping adapter. A metadata-only registration change may
 reuse an exact completed build when its ownership, game, deployment type and full
@@ -170,3 +206,15 @@ Promotion may be submitted before the stage consumer finishes. Missing build sta
 an inactive target game, and not-yet-indexed exact Nexus metadata remain pending and
 retry automatically until the request expires. Failures after an import may have
 started are terminal and require inspection before a fresh request.
+
+Promotion bypasses Vortex's in-memory lookup cache because an earlier empty result
+can outlive Nexus indexing. Its persistent metadata database can still return an
+incomplete cached record. When the lookup cannot prove the exact identity, the
+bridge uses Vortex's optional Nexus integration to query MD5 directly. That response
+must match the configured Nexus game domain, mod ID, file ID, MD5 and byte size.
+Unmatched results or unavailable Nexus access wait thirty seconds before the next
+attempt; the receipt records bounded lookup results without upstream request data.
+Known page/file IDs still require matching MD5 and size, alongside the
+bridge's SHA-256 and staged-file checks. A pending lookup does not require another
+upload. After updating the extension and restarting Vortex, an unexpired pending
+request resumes automatically; inspect terminal requests before recovery.
