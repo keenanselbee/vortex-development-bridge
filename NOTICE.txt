@@ -1,10 +1,11 @@
 Vortex Development Bridge
 Copyright (c) 2026 Keenan Selbee
 
-Public licensing has not yet been selected. This development package is not cleared
-for public release. Vortex and Nexus Mods are third-party products; this project is
-not an official Nexus Mods product.
+The original project is source-available under the accompanying LICENSE. Use and
+private modification are permitted; redistribution requires written permission.
+Vortex and Nexus Mods are third-party products; this project is not an official
+Nexus Mods product.
 
 The workflow originates from the author's Grailwright Nexus Metadata extension.
 Vortex integration follows the public Vortex API. Dependency license texts are
-included in bundled output or accompanying dependency notices before publication.
+included in the bundle's licenses directory and remain governed by their own terms.
