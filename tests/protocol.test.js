@@ -22,6 +22,15 @@ test("CLI accepts an exact project/package reconcile request", () => {
   assert.deepEqual(parse(["reconcile", "--project", "demo", "--package", "main"]),
     { command: "reconcile", project: "demo", package: "main" });
 });
+
+test("CLI exposes exact type-change previews and rejects misleading profile scope", async () => {
+  const { parse, main } = require("../src/client/cli");
+  assert.deepEqual(parse(["apply-mod-type", "--project", "demo", "--package", "main", "--plan", "preview-id"]),
+    { command: "apply-mod-type", project: "demo", package: "main", plan: "preview-id" });
+  await assert.rejects(main(["plan-mod-type", "--profile", "one-profile"]), /every profile/);
+  await assert.rejects(main(["plan-mod-type", "--plan", "preview-id"]), /option for apply-mod-type/);
+  assert.match(await main(["help"]), /plan-mod-type/);
+});
 test("CLI rejects retired migration commands without creating queue data", async t => {
   const { main } = require("../src/client/cli");
   const root = await scratch(t);

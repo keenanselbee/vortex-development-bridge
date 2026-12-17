@@ -6,10 +6,33 @@ checks are complete. It freezes the final prepared package, stages it in Vortex,
 then deploys an update to an enabled version when safe. Keep ordinary intermediate
 compiles local. Finalization does not publish to Nexus or require Nexus credentials.
 
-Update both the client and extension to 0.1.2 before using this workflow. The new
-`profile-finish-v3` capability is separate from legacy protocol-1/2 operations. This
-version has isolated automated coverage; live acceptance is tracked in
+Use the client bundled with the installed extension release for this workflow.
+All-profile finish was introduced in 0.1.2. The current release includes the
+fixed-content guard below; isolated automated coverage and live acceptance are tracked in
 [the test matrix](test-matrix.md).
+
+
+Fixed package versions
+----------------------
+
+New finish requests, including stage-only and batches, reject changed file paths, sizes or
+bytes under an existing project/package/version with a "Bump the version" error.
+Identical contents reuse the prepared build when configuration matches. Checks
+include historical queued requests and staged records; changing configuration,
+profile scope or cancelling a request does not release its version. A conflicting
+batch member prevents preparation and submission of the whole batch.
+
+Reservations are written atomically to `prepared-versions.json` under the shared
+preparation lock, before queue submission. An interrupted submission retains its
+reservation; retry the original contents or bump the version. Keep this file with
+the retained bridge state. Do not delete it to bypass a conflict. Historical
+same-version variants remain usable for explicit rollback. Legacy protocol-1
+`stage` retains its variant behavior; older clients do not enforce this guard.
+Caller retry keys and exactly-once request submission remain planned.
+
+Malformed queued requests remain on disk with diagnostics under `invalid/` and do
+not block new submissions. Reservations and retained build evidence remain in use;
+damaged version ledgers or build records still require inspection before proceeding.
 
 
 Choose the mode
@@ -121,3 +144,17 @@ conflict inheritance or activation begins remains terminal, with prior selection
 and the completed phases in the receipt. Never blindly replay it. Review the
 profile and deployed files, then use explicit deployment or rollback to recover.
 Neither recovery nor stage-only removes retained versions or clears receipts.
+
+If a selected stage changes or becomes unavailable during deployment, Vortex shows
+a persistent deployment-interrupted notification for that operation. The receipt
+and Vortex log identify the package, version, phase, and original diagnostic.
+Healthy bridge polling does not dismiss this notification. Review the installation
+before retrying; the bridge does not automatically reinstall, roll back, or clear
+profile state after this failure.
+
+An explicitly submitted legacy `stage` request with stage-only behavior can restore
+an entirely absent installation from newly supplied intake that exactly matches
+its retained build identity and files. Both the Vortex mod record and staging
+directory must be absent. Partial installations, changed stages, and automatic
+finish retries remain blocked. Restoration retains the existing build record and
+does not change profile selections or deploy files.

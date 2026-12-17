@@ -2,7 +2,8 @@ Developer and Agent Workflow Plan
 =================================
 
 Status: planned; reviewed against 0.1.3 source on 2026-09-12. The foundation below
-exists; the five improvement phases remain planned unless explicitly noted.
+exists; the five improvement phases remain planned except for the fixed-content
+finalization guard described below.
 
 The intended experience is: connect a project once, finish a checked build with
 one action, and inspect a clear result. Manual developers, build scripts and AI
@@ -35,8 +36,8 @@ these passes do not complete any planned usability phase or native acceptance ga
 Setup still requires hand-authored configuration and explicit registration. The
 page has text fields for project/package IDs, artifact paths and versions. The CLI
 can infer a project from a local config and a single package, but has no shared
-setup/plan flow or durable caller retry key. Generic finalization permits multiple
-payloads under one version even though Grailwright and Sovereign prohibit that.
+setup/plan flow or durable caller retry key. New finish submissions reject different contents for a retained or reserved
+package/version; historical variants and legacy stage operations remain supported.
 The external client requires Node.js; MCP is not implemented.
 
 
@@ -100,7 +101,8 @@ Finalize exact command names during this phase; intended surfaces are `setup`,
   request file: a process exit there must have a recoverable, inspectable outcome.
   Lock recovery alone must not be reported as successful request submission, and
   retry must neither revive superseded work nor replay an uncertain mutation.
-- Enforce fixed contents per project/package/version for new finalization requests.
+- Implemented in the 0.1.3 candidate; native acceptance pending: enforce fixed
+  contents per project/package/version for new finalization requests.
   Identical content reuses the build; changed content requires a new version.
   Check existing artifacts/receipts and serialize reservations before enqueueing.
   Retain historical variants and legacy rollback; never delete or relabel them.

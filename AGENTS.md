@@ -43,3 +43,14 @@ Repository-Specific Notes
 - Keep `releaseReady` false until the release gates in `docs/workflow.md` are
   satisfied. Use `package.json` and `mod.json` for declared licensing and Nexus
   identity, and `docs/test-matrix.md` for recorded acceptance evidence.
+- Read [the extension management plan](docs/extension-management-plan.md) before
+  adding extension lifecycle controls. Keep them separate from game-mod finish
+  operations, require instance-bound plans and retained recovery, and distinguish
+  installed/enabled state from verified loading after restart. Planned capabilities
+  must remain labeled as planned in user-facing descriptions until qualified.
+- For native utility-extension acceptance, use `tools/extension-native-acceptance.js`
+  only with explicit test scope and all Vortex processes closed. It creates its own
+  repository-local instance; never redirect it to working user data. Record results
+  in `docs/extension-acceptance.md`, preserve retained journals, and qualify the final
+  version before Nexus publication. Vortex 2.9.0 needs the early Electron path
+  overrides implemented by the runner; `--user-data` alone is not sufficient isolation.

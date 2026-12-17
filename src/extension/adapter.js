@@ -36,7 +36,11 @@ function createAdapter(api, vortex, options = {}) {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        if (error) reject(new Error(`${name}: ${error.message || error}`)); else resolve();
+        if (error) {
+          const failure = new Error(`${name}: ${error.message || error}`, { cause: error });
+          if (error.code) failure.code = error.code;
+          reject(failure);
+        } else resolve();
       };
       const timer = setTimeout(() => finish(new Error("Timed out; operation outcome may be unknown. Inspect Vortex before retrying.")), timeout);
       try {
@@ -58,13 +62,56 @@ function createAdapter(api, vortex, options = {}) {
   async function nexusMetadata(gameId, release, archivePath, fileName) {
     if (typeof api.lookupModMeta !== "function") throw new Error("Vortex metadata lookup is unavailable");
     const queryFileName = fileName || "release.zip";
+    // Vortex caches empty lookups too. A publication retry must query fresh data.
     const results = await api.lookupModMeta({ fileName: queryFileName, filePath: archivePath,
-      fileMD5: release.md5, fileSize: release.size, gameId });
+      fileMD5: release.md5, fileSize: release.size, gameId }, true);
     const candidates = (results || []).map(x => x.value || x);
-    const metadata = candidates.find(x => x.source === "nexus"
+    const exactCandidates = candidates.filter(x => x.source === "nexus"
       && String(x.details?.modId) === String(release.gameScopedModId)
       && String(x.details?.fileId) === String(release.gameScopedFileId)
-      && String(x.fileMD5).toLowerCase() === release.md5 && Number(x.fileSizeBytes) === release.size);
+      && String(x.fileMD5).toLowerCase() === release.md5 && Number(x.fileSizeBytes) === release.size
+      && (!release.strictGame || (() => {
+        try {
+          const uri = new URL(x.sourceURI);
+          return [gameId, release.gameDomain].includes(x.gameId) && uri.protocol === "nxm:"
+            && uri.hostname === release.gameDomain && uri.pathname === `/mods/${release.gameScopedModId}/files/${release.gameScopedFileId}`;
+        } catch { return false; }
+      })()));
+    if (release.strictGame && exactCandidates.length > 1
+        && exactCandidates.some(x => x.fileVersion !== exactCandidates[0].fileVersion || x.fileName !== exactCandidates[0].fileName)) {
+      throw new Error("Multiple incompatible metadata records match this archive; review Nexus identity before installation");
+    }
+    let metadata = exactCandidates[0];
+    // lookupModMeta's refresh does not bypass modmeta-db's persistent miss records.
+    // Use Vortex's authenticated Nexus connection, never local guesses or supplied IDs alone.
+    const nexus = options.getNexus?.();
+    let nexusLookup;
+    if (!metadata && typeof nexus?.getFileByMD5 === "function") {
+      try {
+        const matches = await nexus.getFileByMD5(release.md5, release.gameDomain);
+        const results = Array.isArray(matches) ? matches : [];
+        const exact = results.find(result => result.mod?.domain_name === release.gameDomain
+          && String(result.mod?.mod_id) === String(release.gameScopedModId)
+          && String(result.file_details?.file_id) === String(release.gameScopedFileId)
+          && String(result.file_details?.md5 || "").toLowerCase() === release.md5
+          && Number(result.file_details?.size_in_bytes) === release.size);
+        nexusLookup = { method: "vortex-nexus-md5", matched: Boolean(exact), observed: results.slice(0, 10).map(result => ({
+          gameDomain: result.mod?.domain_name ?? null, modId: result.mod?.mod_id ?? null,
+          fileId: result.file_details?.file_id ?? null, fileMD5: result.file_details?.md5 ?? null,
+          fileSizeBytes: result.file_details?.size_in_bytes ?? null,
+        })) };
+        if (exact) metadata = {
+          source: "nexus", gameId, fileMD5: exact.file_details.md5.toLowerCase(),
+          fileSizeBytes: Number(exact.file_details.size_in_bytes), fileName: exact.file_details.file_name,
+          fileVersion: exact.file_details.version,
+          sourceURI: `nxm://${release.gameDomain}/mods/${exact.mod.mod_id}/files/${exact.file_details.file_id}`,
+          details: { modId: exact.mod.mod_id, fileId: exact.file_details.file_id },
+        };
+      } catch (error) {
+        // Do not persist upstream request objects/messages, which can contain credentials.
+        nexusLookup = { method: "vortex-nexus-md5", matched: false, failed: true };
+      }
+    }
     if (!metadata) {
       const observed = candidates.slice(0, 10).map(candidate => ({
         source: candidate?.source ?? null,
@@ -76,8 +123,10 @@ function createAdapter(api, vortex, options = {}) {
       }));
       const expected = { source: "nexus", modId: String(release.gameScopedModId), fileId: String(release.gameScopedFileId),
         fileMD5: release.md5, fileSizeBytes: release.size, fileName: queryFileName };
-      const error = new Error(`Vortex cannot yet verify the exact published Nexus archive; expected=${JSON.stringify(expected)} observed=${JSON.stringify(observed)}`);
+      const error = new Error(`Fresh Vortex metadata lookup (cache bypassed) cannot yet verify the exact published Nexus archive; retry in 30 seconds; expected=${JSON.stringify(expected)} observed=${JSON.stringify(observed)}`);
       error.code = "VDB_RETRYABLE";
+      error.retryDelayMs = 30000;
+      error.metadataLookup = { cacheBypassed: true, checkedAt: new Date().toISOString(), expected, observed, nexusLookup };
       throw error;
     }
     return metadata;
@@ -111,9 +160,40 @@ function createAdapter(api, vortex, options = {}) {
     if (vortex.actions.setDownloadModInfo) api.store.dispatch(vortex.actions.setDownloadModInfo(downloadId, "meta", metadata));
     if (api.getState().persistent?.mods?.[gameId]?.[stagedId]?.archiveId !== downloadId) throw new Error("Vortex did not retain the release archive link");
   }
-  return {
+  const adapter = {
     context,
     profileContext,
+    artifactRetirementState(gameId) {
+      const { state, mods, stagingRoot } = context(gameId, undefined, true);
+      const base = state.session?.base, profiles = state.persistent?.profiles;
+      const object = value => value && typeof value === "object" && !Array.isArray(value);
+      if (!object(base) || !object(state.persistent?.mods) || !object(state.persistent.mods[gameId]) || !object(profiles)
+          || [base.activity, base.uiBlockers, base.toolsRunning, base.progress?.profile].some(value => value !== undefined && !object(value))
+          || state.session?.notifications?.dialogs !== undefined && !Array.isArray(state.session.notifications.dialogs)
+          || Object.entries(profiles).some(([id, profile]) => !object(profile) || profile.id !== id || typeof profile.gameId !== "string"
+            || !object(profile.modState || {}))) throw new Error("Vortex retirement state is unavailable or malformed");
+      const active = vortex.selectors.activeProfile(state);
+      const next = state.settings?.profiles?.nextProfileId;
+      if (Object.values(base.activity || {}).some(value => !Array.isArray(value) || value.length)
+          || Object.keys(base.uiBlockers || {}).length || Object.keys(base.toolsRunning || {}).length
+          || state.session?.notifications?.dialogs?.length
+          || Object.values(base.progress?.profile || {}).some(value => value && (typeof value !== "object"
+            || Number.isFinite(value.percent))) || next && next !== active?.id) {
+        throw new Error("Wait for Vortex activity, dialogs, games, tools, and profile changes before retiring artifacts");
+      }
+      const discovery = state.settings?.gameMode?.discovered?.[gameId];
+      const roots = discovery?.path && vortex.util.getGame(gameId)?.getModPaths(discovery.path);
+      const path = require("node:path");
+      if (typeof state.app?.instanceId !== "string" || !state.app.instanceId || !object(roots)
+          || !Object.keys(roots).length || Object.keys(roots).length > 100
+          || Object.values(roots).some(root => typeof root !== "string" || !path.isAbsolute(root))
+          || typeof discovery.path !== "string" || !path.isAbsolute(discovery.path)
+          || typeof stagingRoot !== "string" || !path.isAbsolute(stagingRoot)) {
+        throw new Error("Vortex cannot identify this instance's complete retirement destinations");
+      }
+      return JSON.parse(JSON.stringify({ instanceId: state.app.instanceId, stagingRoot, roots, gameRoot: discovery.path,
+        mods, allMods: state.persistent.mods, profiles }));
+    },
     profiles(gameId) {
       return Object.values(api.getState().persistent?.profiles || {}).filter(p => p.gameId === gameId && !p.pendingRemove).map(p => p.id).sort();
     },
@@ -262,6 +342,12 @@ function createAdapter(api, vortex, options = {}) {
       };
     },
   };
+  Object.assign(adapter,
+    require("./mod-type-adapter").createModTypeAdapter(api, vortex, context, adapter.assertDeploymentReady),
+    require("./mod-disable-adapter").createModDisableAdapter(api, vortex, context, adapter.assertDeploymentReady));
+  return Object.assign(adapter,
+    require("./mod-install-adapter").createModInstallAdapter(api, vortex, adapter,
+      { session: options.installSession, nexusMetadata }));
 }
 
 module.exports = { createAdapter };

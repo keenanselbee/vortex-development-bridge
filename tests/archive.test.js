@@ -69,9 +69,15 @@ test("bundled extension loads and registers its page without a local Node depend
   catch (error) { if (error.code === "ENOENT") return; throw error; }
   const module = { exports: {} };
   let onceStarted = false;
-  const api = new Proxy({ getVortexPath: () => path.resolve(".codex-temp/fake-vortex") }, {
+  const events = new (require("node:events").EventEmitter)(), asyncListeners = [];
+  const api = new Proxy({ getVortexPath: () => path.resolve(".codex-temp/fake-vortex"), events,
+    onAsync: (name, listener) => { asyncListeners.push({ name, listener }); } }, {
     get(target, property) {
-      assert.equal(onceStarted, true, `context.api.${String(property)} was accessed during extension initialization`);
+      // Vortex 2.10.1 APIProxyHandler explicitly permits these registrations
+      // before enableAPI. Runtime state and other APIs still require once.
+      if (!["events", "onAsync"].includes(property)) {
+        assert.equal(onceStarted, true, `context.api.${String(property)} was accessed during extension initialization`);
+      }
       return target[property];
     },
   });
@@ -79,10 +85,16 @@ test("bundled extension loads and registers its page without a local Node depend
   const context = { module, exports: module.exports, process, console, Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
     require: name => name === "vortex-api" ? vortex : name === "react" ? { Component: class {}, createElement() {} } : require(name) };
   vm.runInNewContext(await fs.readFile(path.join(latest.run, "extension/index.js"), "utf8"), context);
-  let registered, started;
-  const result = module.exports.default({ api, registerMainPage: (...args) => { registered = args; }, once: callback => { started = callback; } });
+  let registered, started, nexusIntegration;
+  const result = module.exports.default({ api, registerMainPage: (...args) => { registered = args; },
+    optional: { registerNexusIntegration: callback => { nexusIntegration = callback; } },
+    once: callback => { started = callback; } });
   assert.equal(result, true);
   assert.equal(registered[3].id, "vortex-development-bridge");
   assert.equal(typeof started, "function");
+  assert.equal(typeof nexusIntegration, "function");
+  assert.equal(events.listenerCount("start-install-download"), 1);
+  assert.equal(asyncListeners.some(item => item.name === "will-install-mod" && typeof item.listener === "function"), true);
+  nexusIntegration({ getFileByMD5: async () => [] });
   onceStarted = true;
 });

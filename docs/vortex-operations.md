@@ -89,6 +89,19 @@ differences, including to Sovereign's propagation consumer.
 Recovery
 --------
 
+For an explicit package type correction, `plan-mod-type` and `apply-mod-type`
+use Vortex's supported `setModType` action and verify the resulting record. The
+planner inspects all retained matching versions, including inactive profiles.
+Only disabled, undeployed VDB builds with matching retained receipts and the same
+merged destination are eligible. All deployment manifests in the game's mapped
+roots are read, including stale type names. Corruption, foreign-instance records,
+redirected directories, payload drift, and stale plans stop the operation.
+The game-support extension's action checks are not bypassed. A rejected action
+may return without an exception; Bridge verifies the resulting type and records
+the last attempted change. Profiles, other mod fields, retained files, and
+unrelated mods must remain unchanged. No automatic rollback or deployment occurs.
+See [the type-change workflow](workflow.md#changing-a-retained-mod-type).
+
 Each receipt records its phase, previous enabled siblings and target. Failed or
 interrupted requests are not replayed. Read the receipt, compare Vortex state, and
 submit a new explicit operation. A directory copied before registration is retained
@@ -129,3 +142,59 @@ References
 
 Automated acceptance exercises a fake Vortex API. Actual application installation,
 deployment and upgrades remain manual release gates.
+
+
+Explicit disabling
+------------------
+
+Use the [reviewed disable workflow](workflow.md#disabling-an-installed-game-mod)
+for one installed mod in an active profile. Vortex's supported setModEnabled
+action and mods-enabled notification perform the change. Its disabledTime
+transition is retained; other selection fields and profiles must remain unchanged.
+The optional deployment uses the callback-first deploy-mods event.
+
+Readback verifies state and retained payloads; deployment removal is verified by
+the selected mod type's ownership manifest and every mapped root. A remaining
+conflict-winner filename is allowed. Missing or unsupported ownership evidence
+is reported separately from callback completion. Recovery is deliberate, using
+the retained before-state and current Vortex state; no terminal operation is
+automatically repeated.
+
+
+Third-party ZIP installation
+---------------------------
+
+The 1.2.6 candidate adds a separate [reviewed installation workflow](workflow.md#installing-a-third-party-game-mod)
+through `list-mods`, `plan-mod-install`, and `apply-mod-install`. Final-candidate
+native qualification is pending. Registered project/package settings identify the
+game and intended destination. Original archive bytes, older installations, and
+existing profile selections are retained. New installations remain inactive.
+
+The initial scope uses Vortex's stock fallback copy installer. Paths remain as
+stored in the ZIP, including wrapper and asset folders. Preview validates entries,
+hashes, layout, retained records, and destination before import. Scripted installers,
+RAR/7z, generated output, and path transformations require separate qualification.
+Exact Nexus game/page/file metadata must match the original archive's MD5 and size.
+The imported download and installed record are verified against that identity.
+
+Use a fresh Vortex session with the bridge enabled and at least two existing game
+profiles. Potential predecessors must be disabled in the active profile. Native
+one-profile updates and replacement/variant choices can modify old installations
+or selections, so admission guards those paths. The adapter responds only to an
+exact, uniquely identified side-by-side version choice for a reviewed disabled
+predecessor. It leaves unexpected prompts for inspection. Installer/dependency
+activity invalidates the process-local session until a restart.
+
+Vortex imports a uniquely named, content-addressed copy through `import-downloads`.
+It is linked through the ordinary `start-install-download` pipeline with
+`allowAutoEnable: false` and `forceInstaller: "fallback"`. A uniquely owned UI
+blocker covers installation. The operation retains global automation preferences.
+Callbacks, the native installation event, stable idle state, copied output, archive
+linkage, profile preservation, and deployment ownership are checked separately.
+Installation verification establishes file results; gameplay requires its own test.
+
+Each effect checkpoint retains available download/install IDs. An uncertain
+timeout or late callback requires reconciliation against Vortex before a new
+operation. Recovery retains partial installations and evidence. Terminal requests
+are never automatically repeated or rolled back. An identical existing installation
+reports its actual enabled state without changing the selection.

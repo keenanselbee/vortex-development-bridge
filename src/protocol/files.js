@@ -24,18 +24,22 @@ async function atomicJson(file, data) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(temporary, JSON.stringify(data, null, 2) + "\n", { flag: "wx" });
   try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.rename(temporary, file);
-        break;
-      } catch (error) {
-        const transient = ["EACCES", "EBUSY", "EPERM"].includes(error.code);
-        if (!transient || attempt >= 19) throw error;
-        await new Promise(resolve => setTimeout(resolve, Math.min(25 * (attempt + 1), 250)));
-      }
-    }
+    await renameWithRetry(temporary, file);
   }
   finally { await fs.rm(temporary, { force: true }); }
+}
+
+async function renameWithRetry(source, destination) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(source, destination);
+      return;
+    } catch (error) {
+      const transient = ["EACCES", "EBUSY", "EPERM"].includes(error.code);
+      if (!transient || attempt >= 19) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(25 * (attempt + 1), 250)));
+    }
+  }
 }
 
 async function hash(file, algorithm = "sha256") {
@@ -86,4 +90,4 @@ function differences(expected, actual) {
   });
 }
 
-module.exports = { inside, readJson, atomicJson, hash, inventory, fingerprint, differences, releaseArchiveName, lock };
+module.exports = { inside, readJson, atomicJson, renameWithRetry, hash, inventory, fingerprint, differences, releaseArchiveName, lock };

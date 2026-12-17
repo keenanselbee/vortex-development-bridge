@@ -2,20 +2,15 @@
 
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { readJson, atomicJson, inventory, differences, fingerprint, inside, hash, releaseArchiveName, lock } = require("../protocol/files");
+const { readJson, atomicJson, inventory, differences, fingerprint, inside, hash, releaseArchiveName, lock, renameWithRetry } = require("../protocol/files");
 const { logicalFileName, validateProject, VERSION } = require("../protocol/config");
 const { validateRequest } = require("../protocol/queue");
 const { inspectZip } = require("../protocol/archive");
+const { matchingMods } = require("./mod-identity");
 
 function buildKey(value) {
   if (!/^[a-f0-9]{24}$/.test(value || "")) throw new Error("Invalid build ID");
   return value;
-}
-
-function describeCollision(id, mod) {
-  const attributes = mod.attributes || {};
-  return { id, source: attributes.source, modId: attributes.modId,
-    vdbProjectId: attributes.vdbProjectId, vdbPackageId: attributes.vdbPackageId };
 }
 
 function isOwnedBy(attributes, config, pkg) {
@@ -23,31 +18,33 @@ function isOwnedBy(attributes, config, pkg) {
 }
 
 function managedSiblings(context, config, pkg, stagedId, includeDisabled = false) {
-  const canonical = logicalFileName(pkg);
   const siblings = [];
-  const ambiguous = [];
-  for (const [id, mod] of Object.entries(context.mods)) {
+  for (const { id, mod } of matchingMods(context, config, pkg)) {
     if (id === stagedId) continue;
-    const attributes = mod.attributes || {};
-    if (isOwnedBy(attributes, config, pkg)) {
-      if (includeDisabled ? Object.hasOwn(context.profile?.modState || {}, id) : context.profile?.modState?.[id]?.enabled) siblings.push(id);
-      continue;
-    }
-    if (attributes.logicalFileName !== canonical) continue;
-    const compatibleLegacy = pkg.nexus && ["nexus", "grailwright-local"].includes(attributes.source)
-      && String(attributes.modId) === String(pkg.nexus.gameScopedModId);
-    if (compatibleLegacy) {
-      if (includeDisabled ? Object.hasOwn(context.profile?.modState || {}, id) : context.profile?.modState?.[id]?.enabled) siblings.push(id);
-      continue;
-    }
-    ambiguous.push(describeCollision(id, mod));
+    // Disabled or absent profile entries can still have deployment claims.
+    // Equal destination paths do not make Vortex's per-type ownership interchangeable.
+    if ((mod.type || "") !== (pkg.modType || "")) throw new Error(`Package '${config.id}/${pkg.id}' has matching mod '${id}' with mod type '${mod.type || "default"}', but the configured modType is '${pkg.modType || "default"}'. Review an explicit plan-mod-type operation or reconcile types in Vortex. Disabling a mod does not clear deployment claims.`);
+    if (includeDisabled ? Object.hasOwn(context.profile?.modState || {}, id) : context.profile?.modState?.[id]?.enabled) siblings.push(id);
   }
-  if (ambiguous.length) throw new Error(`Ambiguous logicalFileName '${canonical}' in game '${config.gameId}': ${JSON.stringify(ambiguous)}`);
   return siblings;
 }
 
 function assertStageLogicalNameIsUnambiguous(context, config, pkg) {
   managedSiblings({ ...context, profile: undefined }, config, pkg, undefined);
+}
+
+function targetError(message, build, config, pkg, request, cause) {
+  const error = new Error(message, { cause });
+  error.code = "VDB_STAGED_TARGET_CHANGED";
+  error.target = { projectId: config.id, packageId: pkg.id, displayName: pkg.displayName,
+    version: build.version, buildId: build.id, stagedId: build.stagedId, profileId: request.payload.profileId };
+  return error;
+}
+
+function diagnostic(error) {
+  return { message: error.message, code: error.code, stack: error.stack,
+    cause: error.cause ? diagnostic(error.cause) : undefined,
+    operationError: error.operationError ? diagnostic(error.operationError) : undefined };
 }
 
 async function listJson(root) {
@@ -56,7 +53,10 @@ async function listJson(root) {
 }
 
 class Engine {
-  constructor(root, adapter) { this.root = root; this.adapter = adapter; this.busy = false; }
+  constructor(root, adapter, options = {}) {
+    this.root = root; this.adapter = adapter; this.busy = false;
+    this.onDeploymentInterrupted = options.onDeploymentInterrupted;
+  }
 
   async resolve(request) {
     validateRequest(request);
@@ -80,19 +80,43 @@ class Engine {
     if (build.projectId !== config.id || build.packageId !== pkg.id || build.gameId !== config.gameId) throw new Error("Build belongs to another project, package or game");
     const context = this.adapter.context(config.gameId, request.payload.profileId, request.payload.stageOnly === true);
     const staged = context.mods[build.stagedId];
-    if (!staged || staged.attributes?.vdbBuildId !== build.id || staged.installationPath !== build.stagedId || (staged.type || "") !== (pkg.modType || "")) throw new Error("Vortex staged identity has changed or is missing");
+    if (!staged || staged.attributes?.vdbBuildId !== build.id || staged.installationPath !== build.stagedId || (staged.type || "") !== (pkg.modType || "")) throw targetError("Vortex staged identity has changed or is missing", build, config, pkg, request);
     const stagePath = inside(context.stagingRoot, build.stagedId);
-    const changes = differences(build.files, await inventory(stagePath));
-    if (changes.length) throw new Error(`Staged payload drift: ${JSON.stringify(changes.slice(0, 10))}`);
+    let files;
+    try { files = await inventory(stagePath); }
+    catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
+      throw targetError("The staged payload became unavailable", build, config, pkg, request, error);
+    }
+    const changes = differences(build.files, files);
+    if (changes.length) throw targetError(`Staged payload drift: ${JSON.stringify(changes.slice(0, 10))}`, build, config, pkg, request);
     return { build, context, stagePath };
+  }
+
+  async deploymentFailure(error, request, config, targets) {
+    // Vortex can fail before our post-deployment verification runs. Check the
+    // selected stages without requiring the original profile to remain active.
+    if (error.code !== "VDB_STAGED_TARGET_CHANGED") {
+      for (const { pkg, build } of targets) {
+        try { await this.loadBuild({ ...request, payload: { buildId: build.id, stageOnly: true } }, config, pkg); }
+        catch (changed) {
+          if (changed.code !== "VDB_STAGED_TARGET_CHANGED") continue;
+          changed.operationError = error;
+          changed.target.profileId = request.payload.profileId;
+          error = changed;
+          break;
+        }
+      }
+    }
+    if (error.code === "VDB_STAGED_TARGET_CHANGED") error.deploymentInterrupted = true;
+    return error;
   }
 
   async stage(request, config, pkg, progress) {
     const payload = request.payload;
     buildKey(payload.buildId);
     if (!VERSION.test(payload.version || "") || !Array.isArray(payload.files) || !payload.files.length) throw new Error("Invalid build manifest");
-    const actual = await inventory(path.join(this.root, "artifacts", payload.buildId));
-    if (differences(payload.files, actual).length || fingerprint(actual) !== payload.contentHash) throw new Error("Prepared artifact changed");
+    if (fingerprint(payload.files) !== payload.contentHash) throw new Error("Build manifest content identity differs");
     if (fingerprint({ project: config.id, package: pkg.id, version: payload.version, contentHash: payload.contentHash, configHash: request.configHash }).slice(0, 24) !== payload.buildId) throw new Error("Build identity does not match its contents");
     const stageOnly = payload.stageOnly === true || (pkg.activation || "stage-only") === "stage-only";
     const context = this.adapter.context(config.gameId, payload.profileId, stageOnly);
@@ -101,8 +125,32 @@ class Engine {
     this.adapter.deploymentRoot(config.gameId, pkg.modType, stageOnly);
     const stagedId = `vdb-${config.id}-${pkg.id}-${payload.buildId}`;
     const destination = inside(context.stagingRoot, stagedId);
+    const recordPath = path.join(this.root, "builds", payload.buildId + ".json");
+    let previous;
+    try { previous = await readJson(recordPath); } catch (error) { if (error.code !== "ENOENT") throw error; }
     let exists = false;
-    try { await fs.stat(destination); exists = true; } catch (error) { if (error.code !== "ENOENT") throw error; }
+    try { await fs.lstat(destination); exists = true; } catch (error) { if (error.code !== "ENOENT") throw error; }
+    let actual;
+    if (previous) {
+      if (previous.id !== payload.buildId || previous.projectId !== config.id || previous.packageId !== pkg.id
+          || previous.gameId !== config.gameId || previous.configHash !== request.configHash
+          || previous.version !== payload.version || previous.stagedId !== stagedId
+          || differences(previous.files, payload.files).length) throw new Error("Build record differs from the requested selection");
+      if (request.operation === "stage" && stageOnly && !exists && !context.mods[stagedId]) {
+        // Explicit stage-only recovery may restore a wholly absent installation
+        // from newly supplied, identical intake. Automatic finish never restores it.
+        actual = await inventory(path.join(this.root, "artifacts", payload.buildId));
+        if (differences(previous.files, actual).length || fingerprint(actual) !== payload.contentHash) throw new Error("Prepared artifact changed");
+      } else {
+        // Finish can wait across restarts and profile changes. Its durable staged copy
+        // is sufficient; intake may already have been reclaimed by this release.
+        await require("./artifact-cleanup").verifyStage(this, previous);
+        actual = previous.files;
+      }
+    } else {
+      actual = await inventory(path.join(this.root, "artifacts", payload.buildId));
+      if (differences(payload.files, actual).length || fingerprint(actual) !== payload.contentHash) throw new Error("Prepared artifact changed");
+    }
     if (exists) {
       if (differences(actual, await inventory(destination)).length) throw new Error("Existing stage has different bytes; no files were overwritten");
       if (!context.mods[stagedId]) throw new Error("An unregistered staging folder already exists; review interrupted staging before recovery");
@@ -117,7 +165,7 @@ class Engine {
         await fs.copyFile(inside(path.join(this.root, "artifacts", payload.buildId), file.path), target, fs.constants.COPYFILE_EXCL);
       }
       if (differences(actual, await inventory(temporary)).length) throw new Error("Copied stage differs from its manifest");
-      await fs.rename(temporary, destination);
+      await renameWithRetry(temporary, destination);
       await progress({ phase: "registering", destination });
     }
     const attributes = {
@@ -136,11 +184,13 @@ class Engine {
     else if (context.mods[stagedId].attributes?.vdbBuildId !== payload.buildId) throw new Error("Existing Vortex stage is not owned by this build");
     const build = { id: payload.buildId, projectId: config.id, packageId: pkg.id, gameId: config.gameId,
       configHash: request.configHash, stagedId, version: payload.version, files: actual, createdAt: new Date().toISOString() };
-    const recordPath = path.join(this.root, "builds", build.id + ".json");
     try {
-      const previous = await readJson(recordPath);
-      if (previous.configHash !== build.configHash || differences(previous.files, build.files).length) throw new Error("Build record differs");
+      const recorded = await readJson(recordPath);
+      if (recorded.configHash !== build.configHash || differences(recorded.files, build.files).length) throw new Error("Build record differs");
     } catch (error) { if (error.code === "ENOENT") await atomicJson(recordPath, build); else throw error; }
+    // Cleanup bookkeeping must never turn staging/deployment success into failure.
+    try { await require("./artifact-cleanup").schedule(this, previous || build); }
+    catch (error) { this.cleanupError = error.message; }
     if (!stageOnly && pkg.activation === "replace-enabled-version") {
       if (!payload.profileId) throw new Error("Automatic activation needs an explicit profile");
       const refreshed = this.adapter.context(config.gameId, payload.profileId);
@@ -154,17 +204,24 @@ class Engine {
 
   async deploy(request, config, pkg, progress) {
     if (!request.payload.profileId) throw new Error("Deployment requires an explicit profile ID");
-    const { build, context } = await this.loadBuild(request, config, pkg);
-    const siblings = managedSiblings(context, config, pkg, build.stagedId);
-    await this.adapter.inheritConflicts(config.gameId, request.payload.profileId, [{ target: build.stagedId, siblings,
-      files: build.files, deploymentRoot: this.adapter.deploymentRoot(config.gameId, pkg.modType) }], progress);
-    await progress({ phase: "activating", profileId: context.profile.id, previousEnabled: siblings,
-      targetPreviouslyEnabled: !!context.profile.modState?.[build.stagedId]?.enabled, target: build.stagedId });
-    await this.adapter.activate(config.gameId, request.payload.profileId, build.stagedId, siblings);
-    await progress({ phase: "deploying" });
-    await this.adapter.deploy(config.gameId, request.payload.profileId);
-    const verification = await this.verify(request, config, pkg);
-    return { buildId: build.id, activation: "completed", deployment: "completed", verification };
+    let build;
+    try {
+      const loaded = await this.loadBuild(request, config, pkg);
+      build = loaded.build;
+      const { context } = loaded;
+      const siblings = managedSiblings(context, config, pkg, build.stagedId);
+      await this.adapter.inheritConflicts(config.gameId, request.payload.profileId, [{ target: build.stagedId, siblings,
+        files: build.files, deploymentRoot: this.adapter.deploymentRoot(config.gameId, pkg.modType) }], progress);
+      await this.loadBuild(request, config, pkg);
+      await progress({ phase: "activating", profileId: context.profile.id, previousEnabled: siblings,
+        targetPreviouslyEnabled: !!context.profile.modState?.[build.stagedId]?.enabled, target: build.stagedId });
+      await this.adapter.activate(config.gameId, request.payload.profileId, build.stagedId, siblings);
+      await this.loadBuild(request, config, pkg);
+      await progress({ phase: "deploying" });
+      await this.adapter.deploy(config.gameId, request.payload.profileId);
+      const verification = await this.verify(request, config, pkg);
+      return { buildId: build.id, activation: "completed", deployment: "completed", verification };
+    } catch (error) { throw await this.deploymentFailure(error, request, config, build ? [{ pkg, build }] : []); }
   }
 
   async verify(request, config, pkg) {
@@ -195,36 +252,40 @@ class Engine {
     if (!profileId || !Array.isArray(builds) || !builds.length || builds.length > 100) throw new Error("Batch needs a profile and 1-100 builds");
     const packages = new Set();
     const prepared = [];
-    for (const selection of builds) {
-      if (packages.has(selection.packageId)) throw new Error("Batch selects multiple builds for one package");
-      packages.add(selection.packageId);
-      const pkg = config.packages.find(p => p.id === selection.packageId);
-      if (!pkg) throw new Error("Batch includes an unregistered package");
-      const subrequest = { ...request, packageId: pkg.id, payload: { buildId: selection.buildId, profileId } };
-      const loaded = await this.loadBuild(subrequest, config, pkg);
-      const siblings = managedSiblings(loaded.context, config, pkg, loaded.build.stagedId);
-      prepared.push({ pkg, subrequest, build: loaded.build, siblings,
-        targetPreviouslyEnabled: !!loaded.context.profile.modState?.[loaded.build.stagedId]?.enabled });
-    }
-    await progress({ phase: "batch-validated", profileId, selections: prepared.map(x => ({ packageId: x.pkg.id, target: x.build.stagedId, previousEnabled: x.siblings, targetPreviouslyEnabled: x.targetPreviouslyEnabled })) });
-    if (request.operation === "finish") await this.adapter.assertDeploymentReady(config.gameId, profileId);
-    assertSelection();
-    await this.adapter.inheritConflicts(config.gameId, profileId, prepared.map(item => ({ target: item.build.stagedId,
-      siblings: item.siblings, files: item.build.files, deploymentRoot: this.adapter.deploymentRoot(config.gameId, item.pkg.modType) })), progress);
-    for (const item of prepared) {
+    try {
+      for (const selection of builds) {
+        if (packages.has(selection.packageId)) throw new Error("Batch selects multiple builds for one package");
+        packages.add(selection.packageId);
+        const pkg = config.packages.find(p => p.id === selection.packageId);
+        if (!pkg) throw new Error("Batch includes an unregistered package");
+        const subrequest = { ...request, packageId: pkg.id, payload: { buildId: selection.buildId, profileId } };
+        const loaded = await this.loadBuild(subrequest, config, pkg);
+        const siblings = managedSiblings(loaded.context, config, pkg, loaded.build.stagedId);
+        prepared.push({ pkg, subrequest, build: loaded.build, siblings,
+          targetPreviouslyEnabled: !!loaded.context.profile.modState?.[loaded.build.stagedId]?.enabled });
+      }
+      await progress({ phase: "batch-validated", profileId, selections: prepared.map(x => ({ packageId: x.pkg.id, target: x.build.stagedId, previousEnabled: x.siblings, targetPreviouslyEnabled: x.targetPreviouslyEnabled })) });
       if (request.operation === "finish") await this.adapter.assertDeploymentReady(config.gameId, profileId);
-      await progress({ phase: "batch-activating", packageId: item.pkg.id });
       assertSelection();
-      await this.adapter.activate(config.gameId, profileId, item.build.stagedId, item.siblings);
-      if (expectedEnabled) expectedEnabled = [...new Set([...expectedEnabled.filter(id => !item.siblings.includes(id)), item.build.stagedId])].sort();
-    }
-    await progress({ phase: "deploying" });
-    if (request.operation === "finish") await this.adapter.assertDeploymentReady(config.gameId, profileId);
-    assertSelection();
-    await this.adapter.deploy(config.gameId, profileId);
-    const verification = [];
-    for (const item of prepared) verification.push({ packageId: item.pkg.id, ...await this.verify(item.subrequest, config, item.pkg) });
-    return { deployment: "completed", verification };
+      await this.adapter.inheritConflicts(config.gameId, profileId, prepared.map(item => ({ target: item.build.stagedId,
+        siblings: item.siblings, files: item.build.files, deploymentRoot: this.adapter.deploymentRoot(config.gameId, item.pkg.modType) })), progress);
+      for (const item of prepared) {
+        if (request.operation === "finish") await this.adapter.assertDeploymentReady(config.gameId, profileId);
+        await progress({ phase: "batch-activating", packageId: item.pkg.id });
+        await this.loadBuild(item.subrequest, config, item.pkg);
+        assertSelection();
+        await this.adapter.activate(config.gameId, profileId, item.build.stagedId, item.siblings);
+        if (expectedEnabled) expectedEnabled = [...new Set([...expectedEnabled.filter(id => !item.siblings.includes(id)), item.build.stagedId])].sort();
+      }
+      await progress({ phase: "deploying" });
+      if (request.operation === "finish") await this.adapter.assertDeploymentReady(config.gameId, profileId);
+      for (const item of prepared) await this.loadBuild(item.subrequest, config, item.pkg);
+      assertSelection();
+      await this.adapter.deploy(config.gameId, profileId);
+      const verification = [];
+      for (const item of prepared) verification.push({ packageId: item.pkg.id, ...await this.verify(item.subrequest, config, item.pkg) });
+      return { deployment: "completed", verification };
+    } catch (error) { throw await this.deploymentFailure(error, request, config, prepared); }
   }
 
   async promote(request, config, pkg, progress) {
@@ -271,9 +332,11 @@ class Engine {
       if (previous.requestHash !== requestHash) throw new Error("Receipt identity collision");
       if (previous.status === "running") await atomicJson(resultPath, { ...previous, status: "interrupted", error: "The prior consumer stopped. Inspect the recorded phase and Vortex state before submitting a recovery request." });
       if (previous.status !== "pending") return;
+      if (request.operation === "promote" && previous.retryDelayMs > 0
+          && Date.parse(previous.retryAfter) > Date.now() && Date.parse(request.expiresAt) > Date.now()) return;
     }
     let journal = previous
-      ? { ...previous, status: "running", error: undefined, retryAfter: undefined }
+      ? { ...previous, status: "running", error: undefined, retryAfter: undefined, retryDelayMs: undefined, metadataLookup: undefined }
       : { id: request.id, requestHash, projectId: request.projectId, packageId: request.packageId, operation: request.operation, status: "running", startedAt: new Date().toISOString(), history: [] };
     const progress = async step => {
       journal = { ...journal, ...step, history: [...journal.history, { ...step, at: new Date().toISOString() }].slice(-200) };
@@ -292,6 +355,15 @@ class Engine {
       else if (request.operation === "verify") result = await this.verify(request, config, pkg);
       else if (request.operation === "promote" && this.promote) result = await this.promote(request, config, pkg, progress);
       else if (request.operation === "reconcile") result = await this.reconcile(request, config, pkg, progress);
+      else if (request.operation === "plan-mod-type") result = await require("./mod-types").plan(this, config, pkg);
+      else if (request.operation === "apply-mod-type") result = await require("./mod-types").apply(this, request, config, pkg, progress);
+      else if (request.operation === "plan-mod-disable") result = await require("./mod-disable").plan(this, request, config);
+      else if (request.operation === "apply-mod-disable") result = await require("./mod-disable").apply(this, request, config, progress);
+      else if (request.operation === "list-mods") result = await require("./mod-install").list(this, request, config);
+      else if (request.operation === "plan-mod-install") result = await require("./mod-install").plan(this, request, config, pkg);
+      else if (request.operation === "apply-mod-install") result = await require("./mod-install").apply(this, request, config, pkg, progress);
+      else if (request.operation === "plan-artifact-cleanup") result = await require("./artifact-cleanup").plan(this, request.projectId, request.payload.buildIds, request.payload.discardUnused || false);
+      else if (request.operation === "apply-artifact-cleanup") result = await require("./artifact-cleanup").apply(this, request);
       else throw new Error("Operation is not available in this build");
       await atomicJson(resultPath, { ...journal, status: result.pending ? "pending" : result.superseded ? "superseded" : "completed",
         completedAt: result.pending ? undefined : new Date().toISOString(),
@@ -303,10 +375,20 @@ class Engine {
       const waitingFinish = [2, 3].includes(request.protocolVersion) && request.operation === "finish" && !journal.deploymentStarted
         && ["VDB_INACTIVE_GAME", "VDB_INACTIVE_PROFILE", "VDB_WAITING"].includes(error.code);
       if (waitingFinish || retryablePromotion && !expired) {
+        const retryDelayMs = Number.isFinite(error.retryDelayMs) ? Math.max(5000, Math.min(300000, error.retryDelayMs)) : undefined;
         await atomicJson(resultPath, { ...journal, status: "pending", error: error.message,
-          retryAfter: new Date(Date.now() + 5000).toISOString() });
+          retryDelayMs, metadataLookup: error.metadataLookup,
+          retryAfter: new Date(Date.now() + (retryDelayMs || 5000)).toISOString() });
       } else {
-        await atomicJson(resultPath, { ...journal, status: expired ? "expired" : "failed", error: error.message, completedAt: new Date().toISOString() });
+        const failed = { ...journal, status: expired ? "expired" : "failed", error: error.message,
+          ...(error.deploymentInterrupted ? { deploymentInterruption: error.target, errorDetails: diagnostic(error) } : {}),
+          completedAt: new Date().toISOString() };
+        await atomicJson(resultPath, failed);
+        // Terminal receipts prevent replay, so each operation reports only once.
+        if (error.deploymentInterrupted) {
+          try { this.onDeploymentInterrupted?.(failed); }
+          catch { /* Notification delivery must not change the retained failure. */ }
+        }
       }
     }
   }
@@ -320,12 +402,26 @@ class Engine {
         try { await this.process(path.join(this.root, "requests", file)); }
         catch (error) { await atomicJson(path.join(this.root, "invalid", file), { error: error.message }); }
       }
+      try {
+        const cleanup = await require("./artifact-cleanup").automatic(this);
+        if (cleanup) await atomicJson(path.join(this.root, "artifact-cleanup", "status.json"), { ...cleanup, observedAt: new Date().toISOString() });
+      } catch (error) { this.cleanupError = error.message; }
+      let artifactCleanup;
+      try { artifactCleanup = await readJson(path.join(this.root, "artifact-cleanup", "status.json")); }
+      catch (error) { if (error.code !== "ENOENT") this.cleanupError = error.message; }
       const receipts = [];
       for (const file of await listJson(path.join(this.root, "receipts"))) {
         const receipt = await readJson(path.join(this.root, "receipts", file));
         receipts.push({ id: receipt.id, projectId: receipt.projectId, packageId: receipt.packageId,
           operation: receipt.operation, status: receipt.status, startedAt: receipt.startedAt,
-          error: receipt.error, phase: receipt.phase, staging: receipt.staging, deploymentStarted: receipt.deploymentStarted,
+          error: receipt.error, deploymentInterruption: receipt.deploymentInterruption,
+          phase: receipt.phase, staging: receipt.staging, deploymentStarted: receipt.deploymentStarted,
+          installation: receipt.operation === "apply-mod-install" ? (receipt.result || {
+            modId: receipt.modId, downloadId: receipt.downloadId, installStarted: receipt.installStarted,
+            recovery: receipt.recovery }) : undefined,
+          disable: receipt.operation === "apply-mod-disable" ? (receipt.result || {
+            modId: receipt.modId, profileId: receipt.profileId, disabled: receipt.disabled,
+            deployment: receipt.deployment, deploymentStarted: receipt.deploymentStarted }) : undefined,
           deployment: receipt.result?.deployment, activation: receipt.result?.activation, skipped: receipt.result?.skipped, profiles: receipt.result?.profiles,
           verification: receipt.result?.verification || (receipt.operation === "verify" ? receipt.result : undefined) });
       }
@@ -338,8 +434,9 @@ class Engine {
       }
       await atomicJson(path.join(this.root, "status.json"), {
         protocolVersion: 1, extensionVersion: require("../../package.json").version,
-        capabilities: ["stage", "deploy", "deploy-batch", "verify", "rollback", "promote", "reconcile", "durable-finish-v2", "profile-finish-v3"], observedAt: new Date().toISOString(),
+        capabilities: ["stage", "deploy", "deploy-batch", "verify", "rollback", "promote", "reconcile", "durable-finish-v2", "profile-finish-v3", require("./mod-types").CAPABILITY, require("./mod-disable").CAPABILITY, require("./mod-install").CAPABILITY, require("./artifact-cleanup").CAPABILITY], observedAt: new Date().toISOString(),
         ...this.adapter.snapshot(), projects, receipts: receipts.slice(0, 100),
+        artifactCleanup: { ...artifactCleanup, error: this.cleanupError },
       });
       });
       return true;

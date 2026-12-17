@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Install, [switch]$UpdateExisting, [string]$VortexPluginsRoot = '')
+param([switch]$Install, [switch]$UpdateExisting, [string]$VortexPluginsRoot = '', [string]$TargetDirectoryName = 'vortex-development-bridge')
 $ErrorActionPreference = 'Stop'
 
 function Assert-ContainedPath {
@@ -41,9 +41,19 @@ if (-not $VortexPluginsRoot) {
     $VortexPluginsRoot = Join-Path $env:APPDATA 'Vortex\plugins'
 }
 $pluginsRoot = [IO.Path]::GetFullPath($VortexPluginsRoot).TrimEnd('\')
-$targetName = 'vortex-development-bridge'
+$targetName = $TargetDirectoryName
+if (-not $targetName -or $targetName -in @('.', '..') -or $targetName.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    throw 'TargetDirectoryName must be one ordinary directory name.'
+}
 $target = Assert-ContainedPath -Root $pluginsRoot -Path (Join-Path $pluginsRoot $targetName) -Message 'Install target escapes the plugins root.'
 if ((Split-Path -Leaf $target) -ne $targetName) { throw 'Install target is not the Vortex Development Bridge extension directory.' }
+if ($targetName -ne 'vortex-development-bridge') {
+    $selectedInfo = Join-Path $target 'info.json'
+    if (-not (Test-Path -LiteralPath $selectedInfo -PathType Leaf) -or
+        (Get-Content -LiteralPath $selectedInfo -Raw | ConvertFrom-Json).name -ne 'Vortex Development Bridge') {
+        throw 'A custom target must identify an existing Vortex Development Bridge installation.'
+    }
+}
 if (-not (Test-Path -LiteralPath $pluginsRoot -PathType Container)) { throw "Vortex plugins root does not exist: $pluginsRoot" }
 if (-not $build.run) { throw 'dist/latest.json does not identify a build directory.' }
 $run = [IO.Path]::GetFullPath([string]$build.run)

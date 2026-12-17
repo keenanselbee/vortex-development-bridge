@@ -5,7 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { atomicJson, readJson, fingerprint, lock } = require("./files");
 const { identifier } = require("./config");
-const OPERATIONS = ["stage", "deploy", "deploy-batch", "verify", "promote", "reconcile"];
+const OPERATIONS = ["stage", "deploy", "deploy-batch", "verify", "promote", "reconcile", "plan-mod-type", "apply-mod-type", "plan-mod-disable", "apply-mod-disable", "list-mods", "plan-mod-install", "apply-mod-install", "plan-artifact-cleanup", "apply-artifact-cleanup"];
 
 function validateRequest(request, now = Date.now()) {
   const durable = [2, 3].includes(request.protocolVersion) && request.operation === "finish";
@@ -36,6 +36,32 @@ function validateRequest(request, now = Date.now()) {
     if (p.builds[0].packageId !== request.packageId) throw new Error("Finish package identity differs");
   }
   if (!request.configHash || !request.payload) throw new Error("Request lacks configuration identity or payload");
+  if (request.operation === "plan-mod-disable") {
+    const p = request.payload;
+    const exactId = value => typeof value === "string" && value.trim() === value && value.length > 0
+      && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
+    if (!exactId(p.modId) || !exactId(p.profileId) || typeof p.deploy !== "boolean"
+        || Object.keys(p).some(key => !["modId", "profileId", "deploy"].includes(key))) {
+      throw new Error("Disable preview requires exact mod/profile IDs and an explicit deployment choice");
+    }
+  }
+  if (request.operation === "plan-mod-install") require("../extension/mod-install").validateInput(request.payload);
+  if (request.operation === "list-mods" && (typeof request.payload.profileId !== "string" || !request.payload.profileId
+      || Object.keys(request.payload).some(key => key !== "profileId"))) throw new Error("Mod inventory requires the exact active profile");
+  if (request.operation === "plan-artifact-cleanup") {
+    const ids = request.payload.buildIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 100 || new Set(ids).size !== ids.length
+        || ids.some(id => !/^[a-f0-9]{24}$/.test(id))
+        || request.payload.discardUnused !== undefined && typeof request.payload.discardUnused !== "boolean"
+        || Object.keys(request.payload).some(key => !["buildIds", "discardUnused"].includes(key))) throw new Error("Cleanup preview requires 1-100 exact build IDs and an explicit unused-intake choice");
+  }
+  if (["apply-mod-disable", "apply-mod-install", "apply-artifact-cleanup"].includes(request.operation)) {
+    const p = request.payload;
+    if (!/^[a-f0-9-]{36}$/.test(p.planId || "") || !/^[a-f0-9]{64}$/.test(p.planHash || "")
+        || Object.keys(p).some(key => !["planId", "planHash"].includes(key))) {
+      throw new Error("Apply requires the exact reviewed preview identity");
+    }
+  }
   return request;
 }
 

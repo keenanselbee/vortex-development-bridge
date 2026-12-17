@@ -4,9 +4,39 @@ const fs = require("node:fs/promises");
 const syncFs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const execFileAsync = promisify(execFile);
 
 const held = new Map();
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+let ownStart;
+
+async function processStart(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid process ID");
+  if (process.platform !== "win32") return null;
+  const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  try {
+    // Only a validated integer enters this fixed, read-only query.
+    const result = await execFileAsync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+    { windowsHide: true, timeout: 3000, maxBuffer: 4096 });
+    const timestamp = Date.parse(result.stdout.trim());
+    return Number.isFinite(timestamp) ? timestamp : null;
+  } catch { return null; }
+}
+
+async function inspectOwner(owner, inspectStart = processStart) {
+  const state = ownerState(owner.pid);
+  if (state !== "alive") return state;
+  let started;
+  try { started = await inspectStart(owner.pid); } catch { return "unknown"; }
+  if (!Number.isFinite(started)) return process.platform !== "win32" && owner.processStartedAt === undefined ? "alive" : "unknown";
+  if (owner.processStartedAt !== undefined) return started === owner.processStartedAt ? "alive" : "dead";
+  // Legacy owners lack a process identity. A process born after the lock cannot
+  // own it. Allow a margin for the legacy timestamp's lower precision.
+  return started > Date.parse(owner.startedAt) + 1000 ? "dead" : "alive";
+}
 
 // Normal process exit cannot await finally blocks. Forced termination is handled
 // by the next contender's dead-owner check, never by an age-based lease.
@@ -36,6 +66,7 @@ async function ownerAt(location) {
     const text = await fs.readFile(file, "utf8");
     const owner = JSON.parse(text);
     if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(Date.parse(owner.startedAt))) throw new Error("Invalid lock owner");
+    if (owner.processStartedAt !== undefined && (!Number.isSafeInteger(owner.processStartedAt) || owner.processStartedAt < 0)) throw new Error("Invalid process creation identity");
     return { ...owner, text };
   } catch (error) {
     throw failure("VDB_LOCK_UNVERIFIED", location, `Cannot verify lock ownership (${error.message}); inspect before recovery`);
@@ -62,16 +93,17 @@ async function release(location, token) {
   held.delete(location);
 }
 
-async function createOwner(location) {
+async function createOwner(location, processStartedAt) {
   const token = crypto.randomUUID();
   const owner = { pid: process.pid, startedAt: new Date().toISOString(), token };
+  if (Number.isFinite(processStartedAt)) owner.processStartedAt = processStartedAt;
   // A partial/missing owner after a crash is deliberately not guessed from age.
   await fs.writeFile(path.join(location, "owner.json"), JSON.stringify(owner) + "\n", { flag: "wx" });
   held.set(location, token);
   return token;
 }
 
-async function recover(location, observed) {
+async function recover(location, observed, inspectStart, processStartedAt) {
   // Serialize the read/check/rename sequence. Without this separate guard, a
   // delayed reaper could rename the replacement lock created by another caller.
   const guard = location + ".recovery";
@@ -79,10 +111,10 @@ async function recover(location, observed) {
   catch (error) {
     if (error.code !== "EEXIST") throw error;
     const recovering = await ownerAt(guard);
-    if (ownerState(recovering.pid) !== "alive") throw failure("VDB_LOCK_UNVERIFIED", guard, "Interrupted lock recovery needs inspection");
+    if (await inspectOwner(recovering, inspectStart) !== "alive") throw failure("VDB_LOCK_UNVERIFIED", guard, "Interrupted lock recovery needs inspection");
     return;
   }
-  const token = await createOwner(guard);
+  const token = await createOwner(guard, processStartedAt);
   try {
     let current;
     try { current = await ownerAt(location); }
@@ -90,7 +122,7 @@ async function recover(location, observed) {
       if (!(await fs.stat(location).catch(e => { if (e.code !== "ENOENT") throw e; }))) return true;
       throw error;
     }
-    if (current.text !== observed.text || ownerState(current.pid) !== "dead") return;
+    if (current.text !== observed.text || await inspectOwner(current, inspectStart) !== "dead") return;
     // Retain the abandoned directory as evidence; never delete receipts or replay
     // an interrupted deployment. The engine's existing receipt recovery applies.
     await fs.rename(location, location + ".recovered-" + crypto.randomUUID());
@@ -98,8 +130,12 @@ async function recover(location, observed) {
   } finally { await release(guard, token); }
 }
 
-async function lock(root, action, { waitMs = 1000 } = {}) {
+async function lock(root, action, { waitMs = 1000, inspectStart = processStart } = {}) {
   if (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > 30000) throw new Error("Invalid lock wait duration");
+  // Resolve before creating a lock directory, so contenders never wait on a
+  // deliberately empty owner file during process inspection.
+  if (!ownStart) ownStart = processStart(process.pid);
+  const processStartedAt = await ownStart;
   await fs.mkdir(root, { recursive: true });
   const location = path.join(path.resolve(root), "operation.lock");
   const deadline = Date.now() + waitMs;
@@ -109,14 +145,14 @@ async function lock(root, action, { waitMs = 1000 } = {}) {
     try { await fs.mkdir(location); acquired = true; }
     catch (error) { if (error.code !== "EEXIST") throw error; }
     if (acquired) {
-      const token = await createOwner(location);
+      const token = await createOwner(location, processStartedAt);
       try { return await action(); }
       finally { await release(location, token); }
     }
     try {
       const owner = await ownerAt(location);
-      const state = ownerState(owner.pid);
-      if (state === "dead") { if (await recover(location, owner)) continue; }
+      const state = await inspectOwner(owner, inspectStart);
+      if (state === "dead") { if (await recover(location, owner, inspectStart, processStartedAt)) continue; }
       else if (state === "alive") lastError = failure("VDB_LOCK_BUSY", location, `Another operation is running (PID ${owner.pid})`);
       else lastError = failure("VDB_LOCK_UNVERIFIED", location, `Cannot verify PID ${owner.pid}; inspect before recovery`);
     } catch (error) { lastError = error; }
@@ -125,4 +161,4 @@ async function lock(root, action, { waitMs = 1000 } = {}) {
   }
 }
 
-module.exports = { lock, ownerState };
+module.exports = { lock, ownerState, inspectOwner, processStart };
