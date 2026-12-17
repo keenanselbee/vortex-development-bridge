@@ -3,70 +3,103 @@
 
 [line]
 
-[b]Vortex Development Bridge[/b] handles staging and deployment so you can focus on developing your mods. Queue multiple versions of the same mod even while Vortex is closed. When Vortex opens, the bridge stages the newest pending version, preserves each profile's enabled and disabled states, and deploys enabled updates when safe.
+[b]Vortex Development Bridge[/b] is for mod authors who test their own builds through Vortex. Send a finished build from the bridge page or your build script, keep earlier versions for rollback, and update your profiles without changing which mods are enabled. You can queue builds while Vortex is closed.
 
 [line]
 
 [heading][color=#DA8E35][size=5]Features[/size][/color][/heading]
 [list]
-[*][b]Profile-aware updates:[/b] Update versions across game profiles while preserving enabled and disabled states. Enabled updates deploy when their profile is active and the game is closed; disabled updates do not deploy.[/*]
-[*][b]Verified builds:[/b] Retain prepared files with stable build identities and verify their paths, sizes and SHA-256 hashes.[/*]
-[*][b]Durable finalization:[/b] Queue completed builds while Vortex is closed, inspect waiting reasons, and cancel or supersede pending work.[/*]
-[*][b]Vortex and command-line control:[/b] Use the Development Bridge page or connect repository scripts and development agents through the bundled client. Choose Stage only whenever you want to retain a build without changing profiles.[/*]
-[*][b]Coordinated packages:[/b] Keep separate package identities for different games and optional components. Validate selected packages together and deploy once per eligible active profile.[/*]
-[*][b]Retained versions and clear results:[/b] Explicitly activate or roll back to an older build, with receipts distinguishing staging, waiting, deployment, verification, failure and interruption.[/*]
+[*][b]Less manual copying:[/b] Send your finished mod folder to Vortex from the bridge page or a command-line script.[/*]
+[*][b]Keep your profile choices:[/b] Enabled mods stay enabled, disabled mods stay disabled, and mods you have not added to a profile stay absent.[/*]
+[*][b]Update when ready:[/b] Automatic updates wait until the target profile is active and the game is closed.[/*]
+[*][b]Keep older builds:[/b] Return to a retained version when you need to compare or undo a mod update.[/*]
+[*][b]Reclaim prepared copies:[/b] Redundant intake files are removed after the Vortex staging copy is verified. Installed versions and rollback remain available.[/*]
+[*][b]Check the files:[/b] Verify stored builds and check deployed files, including differences caused by another mod winning a conflict.[/*]
+[*][b]Choose how much to update:[/b] Update all game profiles, target one profile, or use Stage only to store a build without enabling or deploying it.[/*]
 [/list]
 
 [line]
 
-[heading][color=#DA8E35][size=5]Install[/size][/color][/heading]
-Install the release ZIP through Vortex's Extensions screen, enable it and restart Vortex. This is a Vortex extension; install it in Extensions rather than as a game mod.
+[heading][color=#DA8E35][size=5]Install and Update[/size][/color][/heading]
+Install this ZIP through Vortex's [b]Extensions[/b] screen, enable it and restart Vortex. Open [b]Development Bridge[/b] from the sidebar. Install future updates the same way. Your registered projects, retained builds and results are stored separately from the extension files.
 
-[line]
-
-[heading][color=#DA8E35][size=5]Updating[/size][/color][/heading]
-Keep the extension and bundled client on compatible releases. Updates install through Vortex's Extensions screen and require a Vortex restart. Existing project registrations, retained builds and operation receipts are kept separately from the installed extension files.
+The ZIP also includes a command-line client, setup examples and the user guide. For command-line use, extract the ZIP to a convenient folder and use its client/vdb.cjs. Update that extracted copy when you update the extension.
 
 [line]
 
 [heading][color=#DA8E35][size=5]Requirements[/size][/color][/heading]
-The extension runs inside Vortex. Command-line use requires Node.js 22 or newer; the Vortex page does not require a separate Node.js installation. Your game must already be managed by Vortex with its staging and deployment paths configured. Local staging and deployment do not require Nexus credentials.
+Windows and a game already managed by Vortex. Your mod's output folder must match the layout expected by that game's Vortex support. The bridge accepts finished files; your existing tools still compile and package your mod.
+
+Command-line use needs [url=https://nodejs.org/en/download][b]Node.js 22 or newer[/b][/url]. The Vortex page needs no separate Node.js installation. Local use needs no Nexus API key.
 
 [line]
 
 [heading][color=#DA8E35][size=5]Getting Started[/size][/color][/heading]
-Copy a supplied project example into your repository as vdb.json. Configure its game, stable package identities and Vortex mod type, then register it through the Development Bridge page or the client. Your build tools must produce a directory containing the final installation layout; the bridge does not compile source files or infer an archive installer layout.
-
-Call finish after the build and its checks are complete, or choose Update all game profiles on the Vortex page. The client snapshots the prepared files before returning a request ID, so later source edits cannot change the queued build. Use a new regular version number for changed package contents.
-
-[line]
-
-[heading][color=#DA8E35][size=5]Profiles and Deployment[/size][/color][/heading]
 [list]
-[*][b]Enabled mod:[/b] Update the version and deploy when that profile is active and the game is closed.[/*]
-[*][b]Disabled mod:[/b] Update its version selection, keep it disabled, and do not deploy it.[/*]
-[*][b]Mod absent from a profile:[/b] Leave it absent. The new build remains available in staging.[/*]
-[*][b]One profile only:[/b] Use Update active profile only, or pass --profile to the client.[/*]
-[*][b]Stage only:[/b] Retain the verified build without changing any profile's selection or deployment.[/*]
+[*][b]Connect your project:[/b] Copy an example as vdb.json, fill in your game and package details, and register it on the bridge page. The included docs/workflow.md walks through a complete example.[/*]
+[*][b]Send your finished build:[/b] Enter the project, package, output folder and version, then choose an update mode. Use a new version number when the files change.[/*]
+[*][b]Enable a new mod once:[/b] With the game closed and your intended profile active, use Activate and deploy beside its build. Repeat only for profiles where you want it enabled. Later automatic updates preserve those choices.[/*]
 [/list]
 
-The default covers existing profiles for the registered game. Vortex is never switched to another profile automatically. Queued finalization survives Vortex being closed and continues when the extension is running. Enabled updates wait for the appropriate profile and safe deployment conditions. A new mod must be enabled explicitly in the profiles where you want to use it.
-
-Older builds remain available for explicit rollback. Automatic updates do not downgrade a selected newer version or replace it with different contents under the same version number.
+Queued means the build is saved for Vortex to process. Check [b]Recent operations[/b] for the result. A waiting update resumes when Vortex is open, the target profile is active and the game is closed. The bridge never switches profiles for you.
 
 [line]
 
-[heading][color=#DA8E35][size=5]Compatibility[/size][/color][/heading]
-The bridge uses the game's existing Vortex support and mod types. Prepared BepInEx and Elden Ring layouts are included as project examples, not universal installers. Game-specific build tools, package layout and gameplay checks remain part of your project's workflow. Automatic deployment currently uses Windows process checks; unsupported process inspection leaves the update waiting.
+[heading][color=#DA8E35][size=5]Versions and Rollback[/size][/color][/heading]
+Newer submissions replace overlapping pending updates. Older builds remain available for explicit rollback; automatic updates do not downgrade a selected newer version. Different files cannot share an existing package version when using Finish.
 
-Projects using the repository's separate publishing tools can also promote an exact build with its verified Nexus release metadata.
+The bridge reclaims prepared intake after verified staging, including when an update waits for another profile. Source folders, installed versions, downloads, release archives, and version history remain intact. Safety checks retain uncertain copies and report the reason. Historical cache cleanup uses an exact command-line preview and apply; it does not run an age-based sweep. Keep the client and extension on the same release, and do not downgrade the extension while updates are waiting after cleanup. See docs/workflow.md for storage and recovery commands.
+
+Keep the game closed when manually using [b]Activate and deploy[/b] or rollback. These are immediate actions; the automatic waiting behavior applies to Finish updates. See docs/finalization.md for batch updates and cancellation.
+
+When a package's configured mod type changes, [b]plan-mod-type[/b] and [b]apply-mod-type[/b] can correct its retained VDB records through Vortex's supported actions. The affected versions must be disabled in every profile, undeployed, and use the same merged destination. Review the preview first. The correction preserves files and profile choices; it does not enable or deploy the package. See docs/workflow.md for the commands and limits.
 
 [line]
 
-[heading][color=#DA8E35][size=5]Troubleshooting[/size][/color][/heading]
-Use the client doctor/status commands and inspect the operation receipt. Expired, failed and interrupted operations are not automatically replayed. Deployment verification compares expected files; differing live bytes can indicate another mod's override. Successful deployment does not establish gameplay correctness.
+[heading][color=#DA8E35][size=5]Compatibility and Testing[/size][/color][/heading]
+The tested setup is [b]Tainted Grail: The Fall of Avalon[/b] with prepared mod folders on Windows. Checks covered updates, disabled-state preservation, rollback, queue waiting, cancellation and conflict winners.
+
+Check your game's folder layout before using the bridge with your regular profiles. The included Elden Ring example is a starting point; that layout has not been qualified. Advanced conflict combinations and recovery after an interrupted operation also have testing limits. The included docs/test-matrix.md records the tested cases.
+
+The game-mod workflow is separate from the extension-author workflow described below. Use Vortex's Extensions screen to install or update the bridge itself.
 
 [line]
 
-[heading][color=#DA8E35][size=5]Development Preview[/size][/color][/heading]
-This is a development preview. The current profile-update workflow has automated coverage; native acceptance of all-profile updates and disabled-version display is still pending. Earlier builds have recorded local staging, deployment and rollback checks. Validate your game's package layout before using the bridge in your regular setup.
+[heading][color=#DA8E35][size=5]Disabling an Installed Mod[/size][/color][/heading]
+Use [b]Disable an installed mod[/b] on the bridge page, or the [b]plan-mod-disable[/b] and [b]apply-mod-disable[/b] client commands. Select a registered project/package for the game and the exact installed mod in your active profile. Third-party mods are supported.
+
+Review the mod, version, profile, and deployment choice before applying. Installed files and other profiles are retained. [b]Disabling without deployment leaves existing game files in place until the next deployment.[/b] Select deployment in the preview when you want Vortex to update those files immediately.
+
+Close the game and wait for current Vortex work to finish. Changed targets or stale previews stop the operation. Receipts distinguish disabled state, deployment verification, and partial failure; inspect them before recovery. Another enabled mod may still supply the same filename. Ordinary build updates continue to preserve enabled and disabled choices.
+
+[line]
+
+[heading][color=#DA8E35][size=5]Install Third-Party Game Mods[/size][/color][/heading]
+Use [b]Install a game mod[/b] on the bridge page to preview a local ZIP and install it inactive alongside retained older versions. The separate client commands are [b]list-mods[/b], [b]plan-mod-install[/b], and [b]apply-mod-install[/b]. Register a project/package for the managed game, list its installed mods, and review the archive, profile, destination, and retained versions before applying.
+
+Start with a [b]fresh Vortex session[/b], at least [b]two existing profiles[/b] for the game, and your intended profile active. Previous versions must be disabled in that active profile. Existing choices in other profiles are preserved. Other installer, activation, or dependency work can require a restart and a fresh preview.
+
+The copy-only workflow preserves the ZIP's paths, including flat DLLs and nested asset folders. Check wrapper folders against the game's required layout. Optional Nexus verification uses the exact game domain, page ID, and downloadable file ID, matched to the original archive's hash and size. Original archives and older installations are retained. Finish continues to accept prepared authored builds.
+
+New installations stay inactive. Dependency acquisition, activation, and deployment require separate decisions. Scripted installers, RAR/7z, and layout transformations are held for separate qualification. Vortex's other UI actions are temporarily paused during installation. Unexpected prompts and partial failures retain their operation results for inspection before recovery. Failed or interrupted installations are never automatically retried or rolled back. An identical existing installation reports its actual enabled state. Verified files still require separate gameplay testing. See [b]docs/workflow.md[/b] for input examples and recovery.
+
+[line]
+
+[heading][color=#DA8E35][size=5]For Extension Authors[/size][/color][/heading]
+The separate [b]extensions[/b] commands prepare and apply local utility-extension installs, updates, activation changes, removal, and replacement on [b]Windows when the required Vortex APIs are available[/b]. Review an exact plan before applying it. Backups remain outside the installed extension folder, and restart verification checks the loaded identity and version.
+
+Register the Vortex instance explicitly, then use the Development Bridge page or [b]node client/vdb.cjs extensions help[/b]. File changes require Vortex to be closed. Activation changes use Vortex's state API. The included [b]docs/extension-workflow.md[/b] explains the full process and recovery commands.
+
+This workflow requires an author's utility/dependency declaration in info.json. It protects bundled extensions and the bridge itself, and stops when dependencies cannot be established. [b]Replacing game-support extensions is not supported[/b] until their migration has a validated adapter. It does not migrate deployment roots or delete game mods and saves. Capability checks permit attempts on newer versions; they do not establish native qualification for an untested host.
+
+[line]
+
+[heading][color=#DA8E35][size=5]Help and Feedback[/size][/color][/heading]
+Start with docs/workflow.md for setup and troubleshooting. If an update waits, read its reason in Recent operations. If deployed files differ, check the destination folder and conflict winner. Inspect failed or interrupted operations before retrying.
+
+For a bug report, include your bridge and Vortex versions, game and game-support extension version, the steps to reproduce it, and the relevant operation result. Review copied output for personal paths or account information before sharing.
+
+[line]
+
+[heading][color=#DA8E35][size=5]Permissions[/size][/color][/heading]
+Free use and private modification are permitted under the bundled LICENSE. Reuploads, mirrors and repackaging require written permission; please link to this official download. Third-party components retain their own licenses.

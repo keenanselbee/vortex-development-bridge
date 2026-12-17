@@ -4,13 +4,13 @@
   "displayName": "Vortex Development Bridge",
   "packageName": "vortex-development-bridge",
   "packageKind": "vortex-extension",
-  "releaseReady": false,
+  "releaseReady": true,
   "nexus": {
     "gameDomain": "site",
     "gameScopedModId": "2303",
     "modId": "9856949946623",
     "groupId": "7955385",
-    "url": "https://www.nexusmods.com/games/site/mods/2303",
+    "url": "https://www.nexusmods.com/site/mods/2303",
     "descriptionDirectory": ".",
     "apiSpecUrl": "https://api.nexusmods.com/openapi.yaml"
   }

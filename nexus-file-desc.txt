@@ -1,1 +1,1 @@
-Vortex Development Bridge extension, bundled command-line client, project templates and documentation. Install through Vortex's Extensions screen.
+Connect your development workflow to Vortex to stage local mod builds, update profiles, and deploy changes from the command line.

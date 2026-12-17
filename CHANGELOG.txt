@@ -1,4 +1,138 @@
+1.3.1
+- Explain deployment interruptions when a staged installation disappears or changes, retaining the affected build identity and detailed diagnostic in its receipt. Notify without automatic reinstallation or rollback.
+- Allow an explicit stage-only retry to restore an entirely missing installation from the original verified payload, preserving its build identity and existing profile selections. Automatic Finish retries and partial or changed installations remain guarded.
+
+1.3.0
+- Reclaim redundant prepared intake after verifying the durable registered Vortex stage; retries and deferred profile updates resume from that stage after restart.
+- Add exact artifact cleanup previews and guarded application, including explicitly reviewed unused intake and interrupted-cleanup recovery. Preserve installed rollback versions, source folders, downloads, release archives, and version history.
+- Coordinate preparation and publication with cleanup, reject changed files and links, retain unresolved recovery dependencies, and report cleanup holds independently from deployment outcomes.
+
+1.2.9
+- Verify Nexus installations by exact archive and page/file identity, retaining lookup and installed display-version labels without rejecting Vortex normalization differences.
+- Tolerate bounded transient Windows file locks when publishing verified local artifact and staging directories, preserving failed inputs when the rename cannot finish.
+
+1.2.8
+- Preserve interrupted extraction directories and check combined free-space requirements on every archive and staging volume before copying or importing.
+
+1.2.7
+- Preserve returned download IDs when verification fails after import, reject orphaned staging destinations, and validate filesystem roots before installation effects.
+
+1.2.6
+- Add separate list-mods, plan-mod-install, and apply-mod-install commands and an Install a game mod page section for reviewed local third-party ZIP archives.
+- Verify original archive identity and optional exact Nexus game/page/file metadata; preserve copy-layout paths, retained versions, and existing profile choices while new installations remain inactive.
+- Require a fresh installer session, at least two existing game profiles, and disabled predecessors in the active profile. Guard native side-by-side choices and pause other Vortex UI actions during installation.
+- Retain download/install IDs, partial outcomes, and late-callback boundaries for deliberate recovery without automatic retry, deletion, or rollback.
+
+1.2.5
+- Add reviewed plan-mod-disable and apply-mod-disable commands and a matching page panel for one exact installed mod in one active profile, including third-party mods.
+- Make deployment an explicit preview choice. Preserve installed payloads and other profiles; verify removal through Vortex deployment ownership, allowing another conflict winner to retain a filename.
+- Reject stale identity, configuration, profile, payload, and ownership state; retain before-state and partial-failure receipts without automatic replay.
+- Keep ordinary Finish updates' enabled-state preservation unchanged.
+
+1.2.4
+- Attempt extension lifecycle operations on newer Vortex versions when their required APIs are available. Keep operation-specific capability, state, path, and recovery checks instead of an exact-version allowlist.
+
+1.2.3
+- Recheck the registered configuration synchronously at the Mod Type action boundary so changes during asynchronous safety checks stop before dispatch.
+- Add regression coverage for registration changes during the final readiness check; final-candidate native qualification remains required.
+
+1.2.2
+- Extend utility-extension lifecycle support to the inspected Vortex 2.9.1 APIs, retaining exact-version checks and separate native qualification.
+- Seed and verify isolated native-test settings before startup to prevent test instances from claiming Nexus links or running the updater.
+- Preserve immutable type-change journal checkpoints when later records change; retain the successful native Sovereign migration evidence separately.
+
+1.2.1
+- Add explicit plan-mod-type and apply-mod-type commands for receipt-backed retained VDB builds using the configured package type.
+- Require disabled state in every profile, no remaining deployment claims, unchanged payloads, and the same merged destination; preserve profiles and retained versions.
+- Use Vortex's supported Mod Type action and safety checks, reject stale previews, and journal partial failures without automatic replay or deployment.
+- Add automated coverage for state preservation, ownership hazards, stale plans, layout limits, and host action rejection. Native acceptance remains separate.
+
+1.2.0
+- Reject package staging and activation when matching installed versions use another mod type, including disabled or unselected versions at the same deployment destination.
+- Preserve existing mod records and conflict choices; require explicit ownership/type reconciliation in Vortex before changing a package's configured type.
+- Automated regression checks cover staging, finish, and activation. Live migration and final-candidate native acceptance remain separate.
+
+1.1.9
+- Bounds native window lookup and close-response waits by the shutdown deadline, releasing bridge processing locks when either request stalls.
+- Retains an uncertain shutdown result after an unanswered close request and requires confirmed closure before that restart operation can continue.
+- Covers stalled native calls, late responses, shared-lock release, and restart recovery in regression tests.
+
+1.1.8
+- Rechecks the shutdown deadline and active Vortex work after native window lookup, preventing delayed responses from dispatching an expired or unsafe close request.
+- Adds adapter-level regression tests and checks that the poll forwards the original shutdown deadline.
+
+1.1.7
+- Rejects new extension plans based on inventory that predates offline file changes while preserving recovery of the interrupted operation.
+- Expires and cancels timed-out restart shutdown requests so they cannot close Vortex later.
+- Verifies that recovery targets intended to remain absent are neither installed nor loaded.
+
+1.1.6
+- Revalidates recovery dependencies, activation state, and ordinary recovery plan freshness before changing files.
+- Rejects replacements that depend on the extension being removed.
+- Checks reviewed file hashes during enable/disable restart verification so same-version edits cannot pass unnoticed.
+- Adds regression coverage while retaining disabled restoration and failed-load recovery.
+
+1.1.5
+- Records passing native utility-extension installation, activation, replacement, rollback, and load-failure recovery on Vortex 2.9.0, with final-candidate qualification retained separately.
+- Finalizes extension-author instructions and the user-facing Nexus description while preserving the documented game-support migration limits.
+
+1.1.4
+- Avoids Vortex 2.9.0 opening its persistence database twice by selecting isolated data through early environment overrides without a redundant command-line path.
+
+1.1.3
+- Creates the isolated Vortex application-data child directory before its startup settings are written.
+
+1.1.2
+- Clears inherited Electron Node-only launch mode and prepares the isolated application-data directory before starting Vortex.
+
+1.1.1
+- Preserves game-mod processing when the host cannot expose extension lifecycle APIs, and retains read-only inventory on unqualified Vortex versions.
+- Adds the isolated native acceptance runner, protects same-version extension payloads, and documents the pending native publication gate.
+
+1.1.0
+- Adds instance-bound utility-extension plans, local ZIP installation, activation, recoverable removal/replacement, and restart verification for Vortex 2.9.0.
+- Retains independent backups and operation journals, rejects stale plans and later file edits, and preserves disabled state during recovery.
+- Protects game-support migration, bundled extensions, bridge self-management, and unresolved dependency graphs.
+- Adds an extension-author page section and complete user workflow; keeps game-mod Finish commands compatible.
+
+1.0.0
+- Marks the first public release candidate; retains the tested 0.1.8 runtime and existing protocol/configuration compatibility.
+- Simplifies the Nexus descriptions and README, adds a documentation index and bug-report guidance, and distinguishes automatic waiting from immediate manual activation.
+- Retains the recorded limited native acceptance scope; the version milestone does not qualify additional games or deferred recovery cases.
+
+0.1.9
+- Adds source-available licensing with private modification and restricted redistribution; retains dependency licenses.
+- Records the completed native smoke tests and explicit development-preview deferrals.
+- Corrects the Tainted Grail prepared-directory example for the tested plugins destination.
+- Keeps the 0.1.8 runtime behavior; final 0.1.9 installation remains a separate check.
+
+0.1.8
+- Distinguishes Windows process creation identities when recovering locks, including old locks whose process number has been reused.
+- Preserves live or unverifiable owners and abandoned-lock evidence, and rechecks ownership before recovery.
+- Warns after prolonged consumer contention and labels stale page results until processing recovers.
+
+0.1.7
+- Validates individual manifest entries before reserving versions and rechecks the complete build-input list during release preparation and publication.
+- Isolates malformed queued requests during version checks while retaining diagnostics and existing reservations; damaged ledgers and build records still block preparation.
+- Rejects stale release candidates when build inputs are added, removed or changed, using the same input list as the build.
+- Clarifies that the client must match the installed extension release.
+
+0.1.6
+- Makes the Development Bridge page scroll so retained builds cannot hide Recent operations.
+- Verifies staging only for disabled builds from the page, while enabled builds retain live deployment checks.
+- Shows the latest operation result above the builds list and clarifies successful staging verification.
+
+0.1.5
+- Falls back to Vortex's Nexus connection when its persistent metadata database returns an incomplete cached record, checking the remote game, mod, file, MD5 and byte size before promotion.
+- Keeps failed or unavailable Nexus lookups pending with spaced retries and bounded diagnostics, without importing an unverified archive or exposing upstream request details.
+
+0.1.4
+- Refreshes Vortex metadata during Nexus promotion so a cached empty lookup cannot hide a newly indexed release.
+- Spaces fresh metadata attempts thirty seconds apart and records cache bypass, expected identity and observed candidates in waiting receipts.
+- Preserves exact Nexus IDs, archive fingerprints and staged-file verification before import or metadata changes.
+
 0.1.3
+- The later local candidate adds rejection of changed contents under an existing package version before finish submission, including stage-only and batches; identical builds and historical rollback remain supported. Earlier 0.1.3 artifacts lack this guard.
 - Automatically recovers locks whose owner process has exited, serializing recovery and retaining abandoned lock evidence.
 - Waits briefly for active operations and keeps ordinary consumer contention quiet while preserving live or unverifiable owners.
 - Cleans up owned locks on normal process exit and dismisses stale error notifications after successful processing.
